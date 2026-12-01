@@ -1,6 +1,7 @@
 /**
  * `dsh-harness-kit` — unified DeepSeek Harness plugin combining prompt &
- * preset overrides with a guarded Git Bash (`win_bash`) tool on Windows.
+ * preset overrides with a cross-platform shell guard and a guarded Git Bash
+ * (`win_bash`) tool on Windows.
  *
  * Top-level `inject` intentionally excludes `systemPrompt`, `tools`, and
  * `subprocess`: `applyOverrides` must provide `dshHarnessKitReady` first so
@@ -20,9 +21,10 @@ import {
 } from './lib/guard.js'
 import {
   applyOverrides,
-  createSharedState,
+  assertNoLegacyPlugins,
   patchShellToolSchemas,
 } from './lib/overrides.js'
+import { applyShellGuard } from './lib/shell-guard.js'
 import {
   applyWinBash,
   createWinBashDefinition,
@@ -42,6 +44,7 @@ export {
   DEFAULT_EXTRA_SYSTEM_PROMPT,
   normalizeConfig,
   patchShellToolSchemas,
+  applyShellGuard,
   parseStatements,
   evaluateCommandGuard,
   createWinBashDefinition,
@@ -54,10 +57,11 @@ export {
 }
 
 export async function apply(ctx, rawConfig = {}) {
+  assertNoLegacyPlugins(ctx)
   const settings = normalizeConfig(rawConfig, ctx.logger)
-  const sharedState = createSharedState()
-  await applyOverrides(ctx, settings, sharedState)
+  await applyOverrides(ctx, settings)
   ctx.inject(['tools', 'subprocess', 'systemPrompt'], (winCtx) => {
-    applyWinBash(winCtx, settings.winBash, sharedState)
+    applyShellGuard(winCtx, settings.winBash.guard)
+    applyWinBash(winCtx, settings.winBash)
   })
 }

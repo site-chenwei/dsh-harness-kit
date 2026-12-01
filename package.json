@@ -1,7 +1,15 @@
 {
-  "name": "dsh-harness-kit",
+  "name": "@site-chenwei/dsh-harness-kit",
   "version": "0.1.0",
-  "description": "DeepSeek Harness kit: system prompt & preset overrides, shell schema discipline, and guarded GNU bash (Git Bash) on Windows.",
+  "description": "DeepSeek Harness kit: system prompt & preset overrides, shell schema discipline, and a cross-platform shell guard for bash, pwsh, and Git Bash on Windows.",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/site-chenwei/dsh-harness-kit.git"
+  },
+  "homepage": "https://github.com/site-chenwei/dsh-harness-kit#readme",
+  "bugs": {
+    "url": "https://github.com/site-chenwei/dsh-harness-kit/issues"
+  },
   "keywords": [
     "dsh",
     "deepseek-harness",
@@ -29,7 +37,7 @@
     "LICENSE"
   ],
   "scripts": {
-    "check": "node --check index.js lib/config.js lib/overrides.js lib/guard.js lib/win-bash.js test/plugin.test.mjs",
+    "check": "node --check index.js && node --check lib/config.js && node --check lib/guard.js && node --check lib/overrides.js && node --check lib/shell-guard.js && node --check lib/win-bash.js && node --check test/plugin.test.mjs",
     "test": "node --test test/"
   },
   "engines": {

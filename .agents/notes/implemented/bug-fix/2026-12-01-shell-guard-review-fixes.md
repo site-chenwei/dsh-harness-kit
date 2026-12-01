@@ -1,0 +1,44 @@
+# Agent Note: 按安全审查加固 Shell 守卫与插件生命周期
+
+Status: implemented
+
+## Problem
+
+2026-12-01 的外部审查发现，`dsh-harness-kit` 的三个目标中只有「禁止 shell 代替专用工具」有运行时拦截，且拦截只挂在 Windows 的 `win_bash` 上。macOS/Linux 的宿主 `bash` 与 Windows 的 `pwsh` 完全没有运行时约束；同时守卫把任意未知命令都当作「正经操作」，只要命令里混入一条 `pwd` 或 `echo`，所有硬拦截就降级为提醒。审查还给出了一批可直接绕过的写法，以及提示词、配置校验、卸载恢复、包名与检查脚本等工程缺口。
+
+## Decision
+
+1. **跨平台接入 `tools/pre-execute`**：新增 `lib/shell-guard.js`，对宿主 `bash` 与 `pwsh` 注册 `tools/pre-execute` 监听器，命中高确定性文件查看命令时返回 `{ kind: 'deny', info: { name: 'POLICY_BLOCKED', code: 'POLICY_BLOCKED' } }`。`note` 模式改为注册 `tools/post-execute`，在工具结果末尾追加 `[note: ...]`。`win_bash` 保留原有的工具内守卫，因为只有它能读取 `script_path` 并返回结构化的 `POLICY_BLOCKED` 失败。
+2. **收紧「正经操作」判定**：`GENUINE_ACTION_CMDS` 只保留构建、测试、包管理、语言运行时、容器与版本控制等实质动作；`pwd`、`echo`、`wc`、循环头等不再把同一条命令里的硬拦截降级。`ls` 是唯一例外：同一命令已出现实质动作时降为软提醒，以保留 `npm run build && ls dist` 这类看产物的习惯。
+3. **补齐绕过面**：命令名统一做 `basename`、反斜杠转 `/`、去 `.exe` 后缀与小写归一；剥离 `timeout`/`nice`/`stdbuf`/`nohup`/`command`/`env` 前缀；解析 `$()` 与反引号，递归扫描 `bash -c`/`sh -c` 的内层命令；`xargs grep`/`xargs cat` 等读取型目标拦截，`xargs wc`/`xargs echo` 仍放行；`grep`/`egrep`/`fgrep` 的 `-h` 不再当作帮助参数；`${#x}` 不再触发注释跳过；单 `&` 后台分隔与 `2>&1` 重定向区分；`tree`/`fd`/`nl`/`less`/`more`/`ls -la` 纳入拦截。
+4. **`win_bash` 扫描脚本文件**：`runCall()` 在解析并校验 `script_path` 后读取脚本内容并跑同一套 `evaluateCommandGuard()`，命中时返回带脚本路径的 `POLICY_BLOCKED`，且不启动子进程。
+5. **提示词收窄为 4 条短句**：删除编码纪律、`ask_user_question` 工具名与 `NEVER`/全大写堆叠；保留并行调用、专用工具优先、即决行动、单点验证。编码规范交给宿主 `AGENTS.md`，避免与全局研发规范重复注入。
+6. **配置与生命周期修正**：`normalizeConfig` 不再重复做 Schema 已完成的类型校验，只在默认/上限处做 `timeoutMs` 限幅并告警；`allowPatterns` 直接编译，非法正则由 Schema 拦截。`installAssembleHook` 返回可恢复的 disposer，按引用计数恢复原始 `systemPrompt.assemble`；`disabledTools` 的 250ms 定时器通过 `ctx.effect()` 释放；会话工具改用 `ctx.tools.getAll(agent)` 获取，不再依赖 `assemble` 的 `context.agent`。
+7. **迁移与发布工程**：启动时检测 `dsh-win-bash`/`dsh-default-overrides`，发现即报错；`npm run check` 改为逐文件 `node --check` 并用 `&&` 串联；`package.json` 补 `repository`/`homepage`/`bugs`。由于 `dsh-harness-kit` 已被 LaoLiang-agent 的 HarnessKit 0.3.6 占用，包名改为 `@site-chenwei/dsh-harness-kit`。
+
+## Alternatives considered
+
+### 继续只靠提示词约束宿主 `bash`/`pwsh`
+
+不需要新增事件监听器，也不会影响非 Windows 的现有 shell 习惯。但审查实测 macOS/Linux 的 `bash` 完全没有拦截，而模型最常用的恰恰是宿主 shell；仅靠提示词无法阻止 `grep -rn` 这类高频绕过，因此否掉。
+
+### 把所有灰区命令也硬拦
+
+能最大化拦截率，但会误伤 `sed -i` 编辑、`awk` 数据处理、`node -e` 脚本级操作、`cat <<EOF > file` 写文件等合法开发流。保留 `note` 级别并只在 `block` 模式硬拦高确定性纯查看命令，是误伤与约束力的折中。
+
+### 保留旧的长提示词，仅追加跨平台守卫
+
+实现更省事，但旧提示词约 600 token 且与全局 `AGENTS.md` 的研发规范几乎逐条重复；同时「执行前拦截」是写死的，`guard.mode: off` 时会变成假话。改为按模式生成说明并收窄提示词，减少每轮上下文负担。
+
+## Consequences
+
+- **收益**：macOS/Linux 与 Windows 的 `bash`/`pwsh` 都有运行时拦截；守卫不再因一条 `pwd`/`echo` 降级；审查列出的路径、后缀、前缀、命令替换、`xargs`、`-h`、`${#x}`、脚本文件等绕过面都有回归用例；插件卸载后 `systemPrompt.assemble` 能恢复，定时器会清理。
+- **代价与限制**：跨平台守卫依赖 DSH 的 `tools/pre-execute` 事件与 `ctx.tools.getAll(agent)`，需在真实宿主版本确认事件对插件根上下文可见；词法守卫仍无法覆盖 `eval`、shell alias、运行时拼接的命令名或编译后的程序。Windows `win_bash` 的真实 Git Bash spawn 与终端渲染仍需实机复验。
+- **兼容性**：`winBash.guard` 现在同时控制 `bash`/`pwsh`；不需要守卫的宿主可设 `mode: off`。旧包与新包不能同时安装。
+
+## Verification
+
+- `npm test`：18/18 通过，覆盖配置 Schema、默认值、`assemble` 恢复、旧插件冲突、守卫绕过矩阵、`win_bash` 脚本扫描、`applyShellGuard` 的 pre/post 监听器与卸载。
+- `npm run check`：逐文件 `node --check` 通过（`index.js`、`lib/*.js`、`test/plugin.test.mjs`）。
+- `npm pack --dry-run`：核对发布包体只含 `index.js`、`lib/`、`cordis.patch.yml`、`icon.svg`、`README.md`、`LICENSE`。
+- 运行 `write-notes-like-deepseek` 的目录树/格式/归档校验脚本。
