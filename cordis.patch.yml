@@ -1,0 +1,17 @@
+- insert:
+    - id: dsh-harness-kit
+      name: dsh-harness-kit
+      config: {}
+
+- id: preset-standard
+  inject:
+    - dshHarnessKitReady
+
+- id: system-prompt
+  inject:
+    - dshHarnessKitReady
+
+- id: web-runtime
+  inject:
+    - webStartup
+    - dshHarnessKitReady

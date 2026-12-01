@@ -1,0 +1,574 @@
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import test from 'node:test'
+
+import {
+  Config,
+  DEFAULT_EXTRA_SYSTEM_PROMPT,
+  apply,
+  createWinBashDefinition,
+  evaluateCommandGuard,
+  isWslBashLauncher,
+  normalizeConfig,
+  parseStatements,
+  pathCandidates,
+  patchShellToolSchemas,
+  renderResult,
+  resolveBash,
+  resolveWorkdir,
+  wellKnownCandidates,
+} from '../index.js'
+
+const SIGNAL = new AbortController().signal
+const BASH = 'C:\\Program Files\\Git\\bin\\bash.exe'
+const DEFAULT_WIN_BASH = normalizeConfig({}).winBash
+
+function stubContext(policy, onSpawn = () => { throw new Error('spawn must not run here') }) {
+  return {
+    subprocess: { spawn: onSpawn },
+    get(name) {
+      if (name === 'sandboxPolicy') return { resolve: () => ({ mode: policy }) }
+      if (name === 'workingDirectory') return { ensure: async () => 'C:\\ws' }
+      return undefined
+    },
+  }
+}
+
+function handleFor(outcome, streams = { stdout: 'ok\n', stderr: '' }) {
+  const reader = text => ({ readFrom: () => ({ text, nextOffset: text.length, lossy: false }) })
+  return {
+    done: outcome instanceof Error ? Promise.reject(outcome) : Promise.resolve(outcome),
+    collected: { stdout: reader(streams.stdout), stderr: reader(streams.stderr) },
+  }
+}
+
+async function executeWithoutWindows(spawn, args, overrides = {}) {
+  const realStat = fs.statSync
+  fs.statSync = () => ({ isDirectory: () => true, isFile: () => true })
+  try {
+    const winBashSettings = normalizeConfig({ winBash: overrides }).winBash
+    const tool = createWinBashDefinition(
+      stubContext('danger-full-access', spawn),
+      BASH,
+      winBashSettings,
+      'win_bash',
+      overrides.sharedState ?? null,
+    )
+    return await tool.execute(args, { signal: SIGNAL, agent: overrides.agent ?? {} })
+  } finally {
+    fs.statSync = realStat
+  }
+}
+
+async function onFakeWindows(fn, fileExists) {
+  const realStat = fs.statSync
+  const platformDescriptor = Object.getOwnPropertyDescriptor(process, 'platform')
+  fs.statSync = () => (fileExists ? { isDirectory: () => true, isFile: () => true } : undefined)
+  Object.defineProperty(process, 'platform', { value: 'win32' })
+  try {
+    return await fn()
+  } finally {
+    fs.statSync = realStat
+    Object.defineProperty(process, 'platform', platformDescriptor)
+  }
+}
+
+test('Config schema validates defaults, types, unknown keys, and regexes', () => {
+  const validate = Config['~standard'].validate
+
+  assert.deepEqual(validate(undefined).value, {})
+  assert.deepEqual(validate({}).value, {})
+  assert.equal(validate({ extraSystemPrompt: false }).value.extraSystemPrompt, false)
+  assert.equal(validate({ extraSystemPrompt: 'custom prompt' }).value.extraSystemPrompt, 'custom prompt')
+  assert.equal(
+    validate({ winBash: { guard: { mode: 'note', allowPatterns: ['^npm\\s+test'] } } }).value.winBash.guard.mode,
+    'note',
+  )
+
+  assert.match(validate('bad').issues[0].message, /config must be an object/)
+  assert.match(validate({ unknownKey: 1 }).issues[0].message, /unknown config key "unknownKey"/)
+  assert.match(validate({ includeHarnessIdentity: 'no' }).issues[0].message, /must be a boolean/)
+  assert.match(validate({ surfaceContext: 0 }).issues[0].message, /must be a boolean/)
+  assert.match(validate({ patchShellSchemas: 'yes' }).issues[0].message, /must be a boolean/)
+  assert.match(validate({ disabledTools: [''] }).issues[0].message, /non-empty preset row ids/)
+  assert.match(validate({ extraSystemPrompt: 123 }).issues[0].message, /must be a boolean or string/)
+  assert.match(validate({ winBash: { timeoutMs: '1000' } }).issues[0].message, /must be a finite number/)
+  assert.match(validate({ winBash: { bashpath: 'x' } }).issues[0].message, /unknown config key "winBash\.bashpath"/)
+  assert.match(validate({ winBash: { guard: { mode: 'strict' } } }).issues[0].message, /must be one of block, note, off/)
+  assert.match(validate({ winBash: { guard: { allowPatterns: ['['] } } }).issues[0].message, /not a valid regex/)
+})
+
+test('normalizeConfig applies out-of-the-box defaults and supports overrides', () => {
+  const defaults = normalizeConfig({})
+  assert.equal(defaults.includeHarnessIdentity, false)
+  assert.equal(defaults.surfaceContext, false)
+  assert.equal(defaults.patchShellSchemas, true)
+  assert.deepEqual(defaults.disabledTools, [])
+  assert.equal(defaults.extraSystemPrompt, DEFAULT_EXTRA_SYSTEM_PROMPT)
+  assert.match(defaults.extraSystemPrompt, /## Execution, Reasoning & Code Discipline/)
+  assert.equal(defaults.winBash.enabled, true)
+  assert.equal(defaults.winBash.timeoutMs, 120_000)
+  assert.equal(defaults.winBash.guard.mode, 'block')
+  assert.deepEqual(defaults.winBash.guard.allowPatterns, [])
+
+  assert.equal(normalizeConfig({ extraSystemPrompt: true }).extraSystemPrompt, DEFAULT_EXTRA_SYSTEM_PROMPT)
+  assert.equal(normalizeConfig({ extraSystemPrompt: false }).extraSystemPrompt, '')
+  assert.equal(normalizeConfig({ extraSystemPrompt: '   ' }).extraSystemPrompt, '')
+  assert.equal(normalizeConfig({ extraSystemPrompt: '  Custom rule.  ' }).extraSystemPrompt, 'Custom rule.')
+
+  const warnings = []
+  const clamped = normalizeConfig(
+    { winBash: { timeoutMs: 999_999, guard: { allowPatterns: ['^make\\b'] } } },
+    { warn: msg => warnings.push(msg) },
+  )
+  assert.equal(clamped.winBash.timeoutMs, 600_000)
+  assert.equal(clamped.winBash.guard.allowPatterns.length, 1)
+  assert.ok(warnings.some(msg => /capped at 600000/.test(msg)))
+})
+
+test('patchShellToolSchemas strips ls example and avoids double-appending', () => {
+  const withoutDedicated = [
+    { name: 'bash', description: 'Run bash.', parameters: { properties: { description: { description: '"ls" → "List files in current directory"; "git status" → "Status"' } } } },
+  ]
+  assert.equal(patchShellToolSchemas(withoutDedicated), withoutDedicated)
+
+  const tools = [
+    { name: 'glob' },
+    { name: 'grep' },
+    { name: 'read' },
+    {
+      name: 'bash',
+      description: 'Run bash.',
+      parameters: {
+        type: 'object',
+        properties: {
+          description: { description: '"ls" → "List files in current directory"; "npm test" → "Run tests"' },
+        },
+      },
+    },
+    {
+      name: 'win_bash',
+      description: 'Use this tool for POSIX work. NEVER use this tool for file search.',
+    },
+  ]
+
+  const patched = patchShellToolSchemas(tools)
+  const bash = patched.find(t => t.name === 'bash')
+  assert.match(bash.description, /NEVER use this tool for file search/)
+  assert.match(bash.description, /use glob, grep, read instead/)
+  assert.equal(bash.parameters.properties.description.description, '"npm test" → "Run tests"')
+
+  const winBash = patched.find(t => t.name === 'win_bash')
+  assert.equal(winBash.description, 'Use this tool for POSIX work. NEVER use this tool for file search.')
+})
+
+function buildMockHarnessContext(options = {}) {
+  class FakeAgentPreset {}
+  class FakeSystemPrompt {}
+  function fakeWebApp() {}
+
+  const modules = {
+    '@deepseek-ai/dsh-agent-preset': { default: FakeAgentPreset },
+    '@deepseek-ai/cordis-plugin-include': {
+      applyEntryPatches(plugins, patches) {
+        return plugins.map(row => {
+          const hit = patches.find(p => p.id === row.id)
+          return hit ? { ...row, ...hit } : row
+        })
+      },
+    },
+    '@deepseek-ai/dsh-system-prompt': { default: FakeSystemPrompt },
+    '@deepseek-ai/dsh-web-app': { apply: fakeWebApp },
+  }
+
+  const events = new Map()
+  const provided = []
+  const sections = []
+  const registrations = []
+  const updatedEntries = []
+  const warnings = []
+  const infos = []
+  const services = new Map()
+
+  const entries = [
+    {
+      options: { id: 'harness-dev-context', disabled: false },
+      async update(patch) {
+        updatedEntries.push({ id: 'harness-dev-context', patch })
+      },
+    },
+  ]
+
+  const originalAssemble = async () => ({
+    sections: [
+      { name: 'harness:source', text: 'source' },
+      { name: 'app:web-surface', text: 'web' },
+      { name: 'other:section', text: 'ok' },
+    ],
+    contexts: [
+      { name: 'harness:source', text: 'source' },
+      { name: 'other:ctx', text: 'ok' },
+    ],
+    tools: options.assembledTools ?? [
+      { name: 'glob' },
+      { name: 'grep' },
+      { name: 'read' },
+      {
+        name: 'bash',
+        description: 'Run bash.',
+        parameters: {
+          type: 'object',
+          properties: {
+            description: { description: '"ls" → "List files in current directory"; "git status" → "Status"' },
+          },
+        },
+      },
+    ],
+  })
+
+  const systemPromptService = {
+    assemble: originalAssemble,
+    getSectionOrder: name => (name === 'TOOL_BASH' ? 1000 : undefined),
+    section(sec) {
+      sections.push(sec)
+      return () => {}
+    },
+  }
+
+  const ctx = {
+    logger: {
+      info: msg => infos.push(msg),
+      warn: msg => warnings.push(msg),
+    },
+    loader: {
+      async import(specifier) {
+        if (options.missingModules?.includes(specifier)) {
+          throw new Error(`Cannot find package ${specifier}`)
+        }
+        return modules[specifier]
+      },
+      entries: () => entries,
+    },
+    on(event, handler) {
+      if (!events.has(event)) events.set(event, [])
+      events.get(event).push(handler)
+    },
+    provide(key, val) {
+      provided.push({ key, val })
+      services.set(key, val)
+    },
+    get(key) {
+      if (key === 'sandboxPolicy') return { resolve: () => ({ mode: 'danger-full-access' }) }
+      if (key === 'workingDirectory') return { ensure: async () => 'C:\\ws' }
+      return services.get(key)
+    },
+    effect(factory) {
+      factory()
+    },
+    inject(deps, callback) {
+      // Verify dshHarnessKitReady was provided BEFORE injecting systemPrompt.
+      if (deps.includes('systemPrompt') && !services.has('dshHarnessKitReady')) {
+        throw new Error('dshHarnessKitReady must be provided before injecting systemPrompt')
+      }
+      callback({
+        logger: ctx.logger,
+        get: ctx.get,
+        effect: ctx.effect,
+        systemPrompt: systemPromptService,
+        tools: {
+          register(def) {
+            registrations.push(def)
+            return () => {}
+          },
+        },
+        subprocess: {
+          spawn: options.onSpawn ?? (() => handleFor({ exitCode: 0, signal: null })),
+        },
+      })
+    },
+  }
+
+  function runConfigHook(callback, config) {
+    const handlers = events.get('internal/config') ?? []
+    let current = config
+    for (const fn of handlers) {
+      current = fn({ runtime: { callback } }, () => current)
+    }
+    return current
+  }
+
+  return {
+    ctx,
+    FakeAgentPreset,
+    FakeSystemPrompt,
+    fakeWebApp,
+    provided,
+    sections,
+    registrations,
+    updatedEntries,
+    warnings,
+    infos,
+    systemPromptService,
+    runConfigHook,
+  }
+}
+
+test('apply wires overrides, ready ordering, surface suppression, extra prompt, and win_bash', async () => {
+  const mock = buildMockHarnessContext()
+  await onFakeWindows(() => apply(mock.ctx, {
+    disabledTools: ['tool-web'],
+    winBash: { bashPath: BASH },
+  }), true)
+
+  assert.equal(mock.provided[0].key, 'dshHarnessKitReady')
+  assert.equal(mock.provided[0].val, true)
+
+  assert.equal(mock.updatedEntries.length, 1)
+  assert.deepEqual(mock.updatedEntries[0], { id: 'harness-dev-context', patch: { disabled: true } })
+
+  assert.equal(mock.runConfigHook(mock.FakeSystemPrompt, { includeHarnessIdentity: true }).includeHarnessIdentity, false)
+  assert.equal(mock.runConfigHook(mock.fakeWebApp, { surfaceContext: true }).surfaceContext, false)
+
+  const presetOut = mock.runConfigHook(mock.FakeAgentPreset, {
+    id: 'standard',
+    plugins: [{ id: 'tool-web' }, { id: 'persona' }],
+  })
+  assert.equal(presetOut.plugins.find(p => p.id === 'tool-web').disabled, true)
+  assert.equal(presetOut.plugins.find(p => p.id === 'persona').disabled, undefined)
+
+  assert.throws(
+    () => mock.runConfigHook(mock.FakeAgentPreset, { id: 'standard', plugins: [{ id: 'persona' }] }),
+    /not a row of the standard preset/,
+  )
+
+  const extraSec = mock.sections.find(s => s.name === 'dsh-harness-kit:extra-system-prompt')
+  assert.ok(extraSec)
+  assert.equal(extraSec.order, 200)
+  assert.equal(extraSec.interpolate, false)
+  assert.equal(extraSec.text, DEFAULT_EXTRA_SYSTEM_PROMPT)
+
+  const agentObj = {}
+  const assembled = await mock.systemPromptService.assemble({ agent: agentObj })
+  assert.deepEqual(assembled.sections.map(s => s.name), ['other:section'])
+  assert.deepEqual(assembled.contexts.map(c => c.name), ['other:ctx'])
+  const patchedBash = assembled.tools.find(t => t.name === 'bash')
+  assert.match(patchedBash.description, /NEVER use this tool for file search/)
+  assert.equal(patchedBash.parameters.properties.description.description, '"git status" → "Status"')
+
+  assert.equal(mock.registrations.length, 1)
+  assert.equal(mock.registrations[0].name, 'win_bash')
+})
+
+test('apply degrades gracefully when optional internal loader modules are absent', async () => {
+  const mock = buildMockHarnessContext({
+    missingModules: ['@deepseek-ai/dsh-agent-preset', '@deepseek-ai/dsh-system-prompt'],
+  })
+  await onFakeWindows(() => apply(mock.ctx, {
+    extraSystemPrompt: false,
+    winBash: { bashPath: BASH },
+  }), true)
+
+  assert.ok(mock.warnings.some(w => /optional module .*dsh-agent-preset unavailable/.test(w)))
+  assert.equal(mock.sections.some(s => s.name === 'dsh-harness-kit:extra-system-prompt'), false)
+  assert.equal(mock.registrations.length, 1)
+  assert.equal(mock.registrations[0].name, 'win_bash')
+})
+
+test('parseStatements handles comments, quotes, heredocs, and pipeline tails', () => {
+  const stmts = parseStatements('# don\'t use cat here\ncat schema.sql | sqlite3 app.db && npm test')
+  assert.equal(stmts.length, 2)
+  assert.equal(stmts[0].head, 'cat schema.sql')
+  assert.deepEqual(stmts[0].tailCommands, ['sqlite3'])
+  assert.equal(stmts[0].connectorAfter, '&&')
+  assert.equal(stmts[1].head, 'npm test')
+})
+
+test('guard blocks high-certainty file-viewing commands', () => {
+  const blocked = [
+    ['grep -rn foo src/', 'grep', 'grep'],
+    ['rg bar', 'rg', 'grep'],
+    ['git -C repo grep foo', 'git grep', 'grep'],
+    ['cat a.js', 'cat', 'read'],
+    ['cat a.js | head -n 20', 'cat', 'read'],
+    ['head -n 20 a.js', 'head', 'read'],
+    ['tail -n 20 a.js', 'tail', 'read'],
+    ['sed -n \'1,50p\' a.js', 'sed -n', 'read'],
+    ['find . -name \'*.ts\'', 'find', 'glob'],
+    ['git ls-files | grep foo', 'git ls-files', 'glob'],
+    ['ls common packages; echo ---; ls -a packages', 'ls', 'glob'],
+    ['ls lib', 'ls', 'glob'],
+    ['LC_ALL=C cat a.js', 'cat', 'read'],
+  ]
+  for (const [command, cmdName, toolName] of blocked) {
+    const res = evaluateCommandGuard(command, { mode: 'block', toolName: 'win_bash' })
+    assert.equal(res.action, 'block', `expected block for: ${command}`)
+    assert.ok(res.cmds.includes(cmdName), `expected cmd "${cmdName}" for: ${command}`)
+    assert.ok(res.tools.includes(toolName), `expected tool "${toolName}" for: ${command}`)
+    assert.match(res.nextAction, /parallel/, command)
+  }
+})
+
+test('guard exempts legitimate pipelines, consumer CLIs, flags, comments, and actions', () => {
+  const allowed = [
+    'git log | grep fix',
+    'npm ls | grep react',
+    'grep -q foo lockfile && npm ci',
+    'if grep -q foo a.txt; then npm test; fi',
+    'cat schema.sql | sqlite3 app.db',
+    'cat body.json | curl -d @- https://example.com',
+    'cat a.bin b.bin > out.bin',
+    'cat <<\'EOF\' | git commit -F -\nhello\nEOF',
+    'head -c 64 file.bin',
+    'find dist -name \'*.map\' -delete',
+    'find . -name \'*.js\' -exec rm {} +',
+    'find . -name \'*.js\' | xargs wc -l',
+    'git ls-files -z | xargs -0 echo',
+    'rg --version',
+    'grep --help',
+    '# don\'t use cat\nnpm test',
+    'git commit -m "stop using grep and cat"',
+  ]
+  for (const command of allowed) {
+    const res = evaluateCommandGuard(command, { mode: 'block', toolName: 'win_bash' })
+    assert.equal(res.action, 'allow', `expected allow for: ${command}, got ${JSON.stringify(res)}`)
+  }
+})
+
+test('guard downgrades grey areas and mixed commands to soft notes', () => {
+  const noted = [
+    ['ls -la dist', '"ls -l"'],
+    ['sed -i \'s/a/b/\' a.js', '"sed"'],
+    ['sed -ni \'1p\' a.js', '"sed"'],
+    ['awk \'{print $1}\' a.txt', '"awk"'],
+    ['cat <<\'EOF\' > out.txt\nhi\nEOF', '"cat"'],
+    ['node -e "console.log(fs.readFileSync(\'a.js\',\'utf8\'))"', '"node -e"'],
+    ['python3 -c "print(open(\'a.txt\').read())"', '"python -c"'],
+    ['npm run build && ls dist', '"ls"'],
+  ]
+  for (const [command, expectedCmd] of noted) {
+    const res = evaluateCommandGuard(command, { mode: 'block', toolName: 'win_bash' })
+    assert.equal(res.action, 'note', `expected note for: ${command}, got ${JSON.stringify(res)}`)
+    assert.ok(res.note.includes(expectedCmd), `expected ${expectedCmd} in note for: ${command}`)
+  }
+})
+
+test('guard honors mode, allowPatterns, and session availableTools', () => {
+  const noteMode = evaluateCommandGuard('grep foo a.js', { mode: 'note', toolName: 'win_bash' })
+  assert.equal(noteMode.action, 'note')
+
+  const offMode = evaluateCommandGuard('grep foo a.js', { mode: 'off', toolName: 'win_bash' })
+  assert.equal(offMode.action, 'allow')
+
+  const allowPat = evaluateCommandGuard('grep foo a.js', {
+    mode: 'block',
+    allowPatterns: [/^grep foo a\.js$/],
+    toolName: 'win_bash',
+  })
+  assert.equal(allowPat.action, 'allow')
+
+  // Session only has `read`, no `grep` -> grep must be allowed; cat still blocked.
+  const onlyRead = new Set(['read'])
+  assert.equal(
+    evaluateCommandGuard('grep foo a.js', { mode: 'block', availableTools: onlyRead }).action,
+    'allow',
+  )
+  assert.equal(
+    evaluateCommandGuard('cat a.js', { mode: 'block', availableTools: onlyRead }).action,
+    'block',
+  )
+})
+
+test('win_bash blocks before spawn with POLICY_BLOCKED and allows note mode / script_path', async () => {
+  let spawnCalls = 0
+  const blocked = await executeWithoutWindows(
+    () => {
+      spawnCalls++
+      return handleFor({ exitCode: 0, signal: null })
+    },
+    { command: 'grep -rn foo src/' },
+  )
+  assert.equal(spawnCalls, 0)
+  assert.equal(blocked.status, 'failed')
+  assert.equal(blocked.failure.code, 'POLICY_BLOCKED')
+  assert.equal(blocked.failure.effectState, 'none')
+  assert.equal(blocked.failure.retry, 'after-input-change')
+  assert.match(renderResult(blocked), /^\[POLICY_BLOCKED; effects: none; retry: after-input-change\] "grep" is blocked in win_bash/)
+
+  const noted = await executeWithoutWindows(
+    () => handleFor({ exitCode: 0, signal: null }),
+    { command: 'cd C:/ws && npm run build && ls dist' },
+  )
+  assert.equal(noted.status, 'completed')
+  assert.match(noted.note, /redundant "cd C:\/ws".*avoid "ls" in win_bash/)
+
+  const script = await executeWithoutWindows(
+    () => handleFor({ exitCode: 0, signal: null }),
+    { script_path: 'scripts/check.sh' },
+  )
+  assert.equal(script.status, 'completed')
+  assert.equal(script.note, undefined)
+})
+
+test('win_bash preserves sandbox fail-closed, arg validation, path rules, WSL rejection, and terminal card', async () => {
+  const restrictedTool = createWinBashDefinition(stubContext('workspace-write'), BASH, DEFAULT_WIN_BASH)
+  const restricted = await restrictedTool.execute({ command: 'echo hi' }, { signal: SIGNAL, agent: {} })
+  assert.equal(restricted.status, 'failed')
+  assert.equal(restricted.failure.code, 'EXECUTOR_UNAVAILABLE')
+
+  const fullTool = createWinBashDefinition(stubContext('danger-full-access'), BASH, DEFAULT_WIN_BASH)
+  const bg = await fullTool.execute({ command: 'npm run dev', run_in_background: true }, { signal: SIGNAL, agent: {} })
+  assert.equal(bg.failure.code, 'INVALID_ARGUMENT')
+  assert.match(bg.failure.message, /foreground only/)
+
+  assert.equal(resolveWorkdir('/d/repo', 'C:\\ws'), 'D:\\repo')
+  assert.throws(() => resolveWorkdir('/tmp', 'C:\\ws'), /drive-less path/)
+  assert.throws(() => resolveWorkdir('D:child', 'C:\\ws'), /drive-relative/)
+
+  assert.equal(isWslBashLauncher('C:\\Windows\\System32\\bash.exe', { SystemRoot: 'C:\\Windows' }, 'win32'), true)
+  assert.equal(isWslBashLauncher(BASH, { SystemRoot: 'C:\\Windows' }, 'win32'), false)
+
+  assert.ok(wellKnownCandidates({ ProgramFiles: 'C:\\Program Files' }).length > 0)
+  assert.deepEqual(pathCandidates({ PATH: '"D:\\Git\\cmd"' }), [
+    'D:\\Git\\cmd\\bash.exe',
+    'D:\\Git\\bin\\bash.exe',
+    'D:\\Git\\usr\\bin\\bash.exe',
+  ])
+
+  const missingBash = resolveBash({ bashPath: 'C:\\missing\\bash.exe' }, {}, 'win32')
+  assert.match(missingBash.error, /not an existing file/)
+
+  assert.deepEqual(fullTool.presentCall({ command: 'git status', description: 'Check status', workdir: 'D:/repo' }), {
+    card: 'terminal',
+    title: 'git status',
+    description: 'Check status',
+    cwd: 'D:/repo',
+  })
+})
+
+test('win_bash is inactive on non-win32 or when winBash.enabled is false', async () => {
+  const mock = buildMockHarnessContext()
+  const platformDescriptor = Object.getOwnPropertyDescriptor(process, 'platform')
+  Object.defineProperty(process, 'platform', { value: 'darwin' })
+  try {
+    await apply(mock.ctx, { winBash: { enabled: true } })
+  } finally {
+    Object.defineProperty(process, 'platform', platformDescriptor)
+  }
+  assert.equal(mock.registrations.length, 0)
+  assert.ok(mock.infos.some(m => /Windows-only/.test(m)))
+
+  const disabledMock = buildMockHarnessContext()
+  await onFakeWindows(() => apply(disabledMock.ctx, { winBash: { enabled: false } }), true)
+  assert.equal(disabledMock.registrations.length, 0)
+  assert.ok(disabledMock.infos.some(m => /disabled by configuration/.test(m)))
+})
+
+test('cordis.patch.yml matches package name and declares expected inject wiring', () => {
+  const pkg = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
+  const patch = fs.readFileSync(new URL('../cordis.patch.yml', import.meta.url), 'utf8')
+  const declared = patch.match(/^\s*name:\s*"?([^"\s]+)"?\s*$/m)
+  assert.ok(declared)
+  assert.equal(declared[1], pkg.name)
+  assert.match(patch, /dshHarnessKitReady/)
+  assert.match(patch, /webStartup/)
+})

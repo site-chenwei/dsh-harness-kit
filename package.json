@@ -1,0 +1,47 @@
+{
+  "name": "dsh-harness-kit",
+  "version": "0.1.0",
+  "description": "DeepSeek Harness kit: system prompt & preset overrides, shell schema discipline, and guarded GNU bash (Git Bash) on Windows.",
+  "keywords": [
+    "dsh",
+    "deepseek-harness",
+    "dsh-plugin",
+    "system-prompt",
+    "bash",
+    "git-bash",
+    "windows",
+    "guard"
+  ],
+  "icon": "icon.svg",
+  "type": "module",
+  "main": "./index.js",
+  "exports": {
+    ".": "./index.js",
+    "./icon.svg": "./icon.svg",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "lib/",
+    "cordis.patch.yml",
+    "icon.svg",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "check": "node --check index.js lib/config.js lib/overrides.js lib/guard.js lib/win-bash.js test/plugin.test.mjs",
+    "test": "node --test test/"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "license": "MIT",
+  "publishConfig": {
+    "access": "public"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}
