@@ -37,7 +37,7 @@
     "LICENSE"
   ],
   "scripts": {
-    "check": "node --check index.js && node --check lib/config.js && node --check lib/guard.js && node --check lib/overrides.js && node --check lib/shell-guard.js && node --check lib/win-bash.js && node --check test/plugin.test.mjs",
+    "check": "node --check index.js && node --check lib/config.js && node --check lib/guard.js && node --check lib/overrides.js && node --check lib/shell-guard.js && node --check lib/tool-registry.js && node --check lib/win-bash.js && node --check test/plugin.test.mjs",
     "test": "node --test test/"
   },
   "engines": {

@@ -16,17 +16,17 @@ Status: implemented
 
 1. **防循环依赖的接线顺序**（见 [index.js](../../../../index.js) 与 [cordis.patch.yml](../../../../cordis.patch.yml)）：
    - 顶层只声明 `inject = ['loader', 'agentPresets']`，绝对不在顶层注入 `systemPrompt`、`tools` 或 `subprocess`。
-   - [applyOverrides](../../../../lib/overrides.js) 先注册 `internal/config` 钩子并 `ctx.provide('dshHarnessKitReady', true)`，再通过子级 `ctx.inject(['systemPrompt'], ...)` 挂载 `assemble` 包装器与额外提示段，最后用独立子级 `ctx.inject(['tools', 'subprocess', 'systemPrompt'], ...)` 同时挂载跨平台 `applyShellGuard` 与 Windows `applyWinBash`。
+   - [applyOverrides](../../../../lib/overrides.js) 先注册 `internal/config` 钩子与 `system-prompt/assemble` 表层过滤监听器并 `ctx.provide('dshHarnessKitReady', true)`，再通过子级 `ctx.inject(['systemPrompt'], ...)` 挂载 shell Schema 包装器与额外提示段；跨平台 `applyShellGuard` 用独立 `ctx.inject(['tools'], ...)` 挂载，Windows `applyWinBash` 用 `ctx.inject(['tools', 'subprocess', 'systemPrompt'], ...)` 挂载。
    - 内部模块加载（`@deepseek-ai/dsh-agent-preset`、`@deepseek-ai/dsh-system-prompt` 等）采用容错导入，缺失时仅降级告警，不阻塞 `win_bash` 注册。
 2. **开箱即用默认配置与内置提示模板**（见 [config.js](../../../../lib/config.js)）：
-   - 默认 `includeHarnessIdentity: false`、`surfaceContext: false`、`patchShellSchemas: true`、`extraSystemPrompt: DEFAULT_EXTRA_SYSTEM_PROMPT`、`winBash.enabled: true`、`winBash.guard.mode: 'block'`。
+   - 默认 `includeHarnessIdentity: false`、`surfaceContext: false`、`patchShellSchemas: true`、`extraSystemPrompt: DEFAULT_EXTRA_SYSTEM_PROMPT`、`guard.mode: 'block'`、`winBash.enabled: true`；`winBash.guard` 保留为旧配置兼容别名。
    - `extraSystemPrompt` 接受 `boolean | string`，支持 `false`/空串关闭或字符串覆盖；全部字段由 Cordis `'~standard'` Schema 提前校验。
 3. **分层防误拦守卫（作用于 `bash`/`pwsh`/`win_bash`）**（见 [guard.js](../../../../lib/guard.js)、[shell-guard.js](../../../../lib/shell-guard.js) 与 [win-bash.js](../../../../lib/win-bash.js)）：
    - 词法扫描器 `parseStatements` 完整跳过单双引号、转义、heredoc 正文与 `#` 行注释（避免注释内撇号反转引号状态），并保留每条顶层语句的管道下游命令名列表。
    - **高确定性纯查看**（`grep`/`egrep`/`fgrep`/`rg`/`git grep`、`cat`、`head`/`tail`、`sed -n '<行>p'`、`find`、`git ls-files`、`ls`/`ls -la`、`tree`/`fd`、`nl`/`less`/`more`）在无例外命中时返回结构化 `POLICY_BLOCKED`（`effectState: 'none'`、`retry: 'after-input-change'`），在校验工作目录和 spawn 前直接拒绝；宿主 `bash`/`pwsh` 通过 `tools/pre-execute` 返回 `deny`。
    - **内置精确豁免**：放行 `--help`/`--version`；放行条件式 `grep -q ... &&`/`if grep -q`；放行 `cat` 拼接重定向与 `cat`/`head`/`tail` 管道喂给非查看型消费者 CLI（如 `sqlite3`/`curl`）；放行 `head -c`/`tail -c`；放行 `find -delete`/`-exec`；放行 `| xargs wc`/`| xargs echo` 等非读取型批量动作。
    - **灰区与混合命令降级**：`sed -i`/通用 `sed`、`awk`、`wc`、`cat <<EOF > file`、含文件 I/O 的 `node -e`/`python -c`，以及夹杂实质构建动作的 `ls`（如 `npm run build && ls dist`）自动降级为非阻塞 `[note: ...]` 提醒；`script_path` 会在 `win_bash` 内读取并扫描脚本内容。
-   - **会话工具感知与逃生舱**：通过 `ctx.tools.getAll(agent)` 获取当前会话实际挂载的专用工具集，缺少对应工具时不触发拦截；提供 `winBash.guard.mode`（`block`/`note`/`off`）与 `winBash.guard.allowPatterns` 白名单。跨平台守卫的决策细节见 [shell-guard-review-fixes](../bug-fix/2026-12-01-shell-guard-review-fixes.md)。
+   - **会话工具感知与逃生舱**：通过 `lib/tool-registry.js` 兼容 DSH 0.2.3-alpha.2 的 `tools.definitions(scope, toolSet)` 与 alpha.3 的 `tools.getAll(scope)`，获取当前会话实际挂载的专用工具集，缺少对应工具时不触发拦截；提供顶层 `guard.mode`（`block`/`note`/`off`）与 `guard.allowPatterns` 白名单。跨平台守卫的决策细节见 [shell-guard-review-fixes](../bug-fix/2026-12-01-shell-guard-review-fixes.md)。
 
 ## Alternatives considered
 

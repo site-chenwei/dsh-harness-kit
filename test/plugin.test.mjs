@@ -90,6 +90,7 @@ test('Config schema validates defaults, types, unknown keys, and regexes', () =>
     validate({ winBash: { guard: { mode: 'note', allowPatterns: ['^npm\\s+test'] } } }).value.winBash.guard.mode,
     'note',
   )
+  assert.equal(validate({ guard: { mode: 'note' } }).value.guard.mode, 'note')
 
   assert.match(validate('bad').issues[0].message, /config must be an object/)
   assert.match(validate({ unknownKey: 1 }).issues[0].message, /unknown config key "unknownKey"/)
@@ -102,6 +103,7 @@ test('Config schema validates defaults, types, unknown keys, and regexes', () =>
   assert.match(validate({ winBash: { timeoutMs: 0 } }).issues[0].message, /at least 1/)
   assert.match(validate({ winBash: { bashpath: 'x' } }).issues[0].message, /unknown config key "winBash\.bashpath"/)
   assert.match(validate({ winBash: { guard: { mode: 'strict' } } }).issues[0].message, /must be one of block, note, off/)
+  assert.match(validate({ guard: { mode: 'strict' } }).issues[0].message, /guard\.mode must be one of/)
   assert.match(validate({ winBash: { guard: { allowPatterns: ['['] } } }).issues[0].message, /not a valid regex/)
 })
 
@@ -118,6 +120,8 @@ test('normalizeConfig applies out-of-the-box defaults and supports overrides', (
   assert.equal(defaults.winBash.timeoutMs, 120_000)
   assert.equal(defaults.winBash.guard.mode, 'block')
   assert.deepEqual(defaults.winBash.guard.allowPatterns, [])
+  assert.equal(defaults.guard.mode, 'block')
+  assert.equal(normalizeConfig({ guard: { mode: 'note' }, winBash: { guard: { mode: 'off' } } }).guard.mode, 'note')
 
   assert.equal(normalizeConfig({ extraSystemPrompt: true }).extraSystemPrompt, DEFAULT_EXTRA_SYSTEM_PROMPT)
   assert.equal(normalizeConfig({ extraSystemPrompt: false }).extraSystemPrompt, '')
@@ -160,7 +164,7 @@ test('patchShellToolSchemas strips ls example and avoids double-appending', () =
     },
   ]
 
-  const patched = patchShellToolSchemas(tools)
+  const patched = patchShellToolSchemas(tools, 'note')
   const bash = patched.find(t => t.name === 'bash')
   assert.match(bash.description, /NEVER use this tool for file search/)
   assert.match(bash.description, /use glob, grep, read instead/)
@@ -208,7 +212,7 @@ function buildMockHarnessContext(options = {}) {
     },
   ]
 
-  const originalAssemble = async () => ({
+  const initialAssemble = async () => ({
     sections: [
       { name: 'harness:source', text: 'source' },
       { name: 'app:web-surface', text: 'web' },
@@ -234,6 +238,15 @@ function buildMockHarnessContext(options = {}) {
       },
     ],
   })
+
+  const originalAssemble = async (context = {}) => {
+      const initial = await initialAssemble()
+      const handlers = events.get('system-prompt/assemble') ?? []
+      const run = (index, current) => index >= handlers.length
+        ? current
+        : handlers[index](current, context, () => run(index + 1, current))
+      return run(0, initial)
+  }
 
   const systemPromptService = {
     assemble: originalAssemble,
@@ -472,6 +485,17 @@ test('guard blocks high-certainty file-viewing commands', () => {
     ['grep -rn foo src && npm test', 'grep', 'grep'],
     ['for f in *.js; do cat $f; done', 'cat', 'read'],
     ['LC_ALL=C cat a.js', 'cat', 'read'],
+    ['env -i LC_ALL=C cat a.js', 'cat', 'read'],
+    ['command -p grep foo a.js', 'grep', 'grep'],
+    ['exec cat a.js', 'cat', 'read'],
+    ['bash -l -c "grep -rn foo src"', 'grep', 'grep'],
+    ['bash -lc "grep -rn foo src"', 'grep', 'grep'],
+    ['pwsh -Command "Get-Content a.js"', 'get-content', 'read'],
+    ['< a.js grep foo', 'grep', 'grep'],
+    ['gr"ep" foo a.js', 'grep', 'grep'],
+    ['git --no-optional-locks grep foo', 'git grep', 'grep'],
+    ['git --git-dir=.git grep foo', 'git grep', 'grep'],
+    ['Get-Content a.js | Select-String foo', 'get-content', 'read'],
   ]
   for (const [command, cmdName, toolName] of blocked) {
     const res = evaluateCommandGuard(command, { mode: 'block', toolName: 'win_bash' })
@@ -501,6 +525,14 @@ test('guard exempts legitimate pipelines, consumer CLIs, flags, comments, and ac
     'rg --version',
     'grep --help',
     '# don\'t use cat\nnpm test',
+    '# $(cat a.js)\nnpm test',
+    'cat <<"EOF" | sqlite3 app.db\nSELECT $(cat secret);\nEOF',
+    'git commit -F - <<EOF\nmessage with `cat secret`\nEOF',
+    'Get-ChildItem dist | Remove-Item -Recurse',
+    'Get-Content schema.sql | sqlite3 app.db',
+    'fd -e map -X rm',
+    'fd -e map -x rm',
+    'fd --exec-batch rm',
     'git commit -m "stop using grep and cat"',
   ]
   for (const command of allowed) {
@@ -639,15 +671,16 @@ test('applyShellGuard blocks bash/pwsh commands and posts note-mode reminders', 
     async () => ({ kind: 'allow' }),
   )).kind, 'allow')
 
+  const pwshExec = { name: 'pwsh', callId: 'call-3', arguments: { command: 'awk "{print}" a.txt' }, agent: {} }
   const noted = await pre(
-    { name: 'pwsh', callId: 'call-3', arguments: { command: 'awk "{print}" a.txt' }, agent: {} },
+    pwshExec,
     async () => ({ kind: 'allow' }),
   )
   assert.equal(noted.kind, 'allow')
 
   const post = listeners.get('tools/post-execute')[0]
   const decision = await post(
-    { callId: 'call-3' },
+    pwshExec,
     { content: [{ type: 'text', text: 'ok' }] },
     async () => ({ kind: 'accept', content: [{ type: 'text', text: 'ok' }] }),
   )
@@ -656,6 +689,55 @@ test('applyShellGuard blocks bash/pwsh commands and posts note-mode reminders', 
   for (const dispose of disposers) dispose()
   assert.equal(listeners.get('tools/pre-execute').length, 0)
   assert.equal(listeners.get('tools/post-execute').length, 0)
+})
+
+test('applyShellGuard uses definitions on alpha.2 and skips notes for value/error results', async () => {
+  const listeners = new Map()
+  const calls = []
+  const disposers = []
+  const ctx = {
+    tools: {
+      definitions(scope, toolSet) {
+        calls.push({ scope, toolSet })
+        return ['glob', 'grep', 'read', 'edit', 'write'].map(name => ({ name }))
+      },
+    },
+    on(event, handler) {
+      if (!listeners.has(event)) listeners.set(event, [])
+      listeners.get(event).push(handler)
+      return () => listeners.set(event, listeners.get(event).filter(current => current !== handler))
+    },
+    effect(factory) {
+      const dispose = factory()
+      if (typeof dispose === 'function') disposers.push(dispose)
+    },
+  }
+  applyShellGuard(ctx, { mode: 'block', allowPatterns: [] })
+  const pre = listeners.get('tools/pre-execute')[0]
+  const post = listeners.get('tools/post-execute')[0]
+  const exec = { name: 'bash', callId: 'call-4', arguments: { command: 'awk "{print}" a.txt' }, agent: {}, toolSet: { marker: true } }
+
+  assert.equal((await pre(exec, async () => ({ kind: 'allow' }))).kind, 'allow')
+  assert.deepEqual(calls[0], { scope: exec.agent, toolSet: exec.toolSet })
+  assert.equal((await post(exec, { isError: false }, async () => ({ kind: 'accept', value: { ok: true } }))).value.ok, true)
+
+  const failed = await post(exec, { isError: true, content: [] }, async () => ({ kind: 'accept', content: [{ type: 'text', text: 'failed' }] }))
+  assert.deepEqual(failed.content, [{ type: 'text', text: 'failed' }])
+  for (const dispose of disposers) dispose()
+})
+
+test('win_bash does not query the tool registry when the guard is off', async () => {
+  let spawnCalls = 0
+  const result = await executeWithoutWindows(
+    () => {
+      spawnCalls++
+      return handleFor({ exitCode: 0, signal: null })
+    },
+    { command: 'grep -rn foo src/' },
+    { guard: { mode: 'off' } },
+  )
+  assert.equal(result.status, 'completed')
+  assert.equal(spawnCalls, 1)
 })
 
 test('win_bash preserves sandbox fail-closed, arg validation, path rules, WSL rejection, and terminal card', async () => {

@@ -60,8 +60,10 @@ export async function apply(ctx, rawConfig = {}) {
   assertNoLegacyPlugins(ctx)
   const settings = normalizeConfig(rawConfig, ctx.logger)
   await applyOverrides(ctx, settings)
+  ctx.inject(['tools'], (toolCtx) => {
+    applyShellGuard(toolCtx, settings.guard)
+  })
   ctx.inject(['tools', 'subprocess', 'systemPrompt'], (winCtx) => {
-    applyShellGuard(winCtx, settings.winBash.guard)
     applyWinBash(winCtx, settings.winBash)
   })
 }
