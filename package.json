@@ -1,5 +1,5 @@
 {
-  "name": "@site-chenwei/dsh-harness-kit",
+  "name": "@chenwei116057/dsh-harness-kit",
   "version": "0.1.0",
   "description": "DeepSeek Harness kit: system prompt & preset overrides, shell schema discipline, and a cross-platform shell guard for bash, pwsh, and Git Bash on Windows.",
   "repository": {

@@ -12,7 +12,7 @@ Status: implemented
 
 ## Decision
 
-新建独立插件包 `@site-chenwei/dsh-harness-kit`（npm 上 `dsh-harness-kit` 已被 LaoLiang-agent 的 HarnessKit 0.3.6 占用），把两者的核心能力整合到一个插件内并收口配置：
+新建独立插件包 `@chenwei116057/dsh-harness-kit`（npm 上 `dsh-harness-kit` 已被 LaoLiang-agent 的 HarnessKit 0.3.6 占用；npm 账号 scope 为 `@chenwei116057`，GitHub 仓库仍在 `site-chenwei`），把两者的核心能力整合到一个插件内并收口配置：
 
 1. **防循环依赖的接线顺序**（见 [index.js](../../../../index.js) 与 [cordis.patch.yml](../../../../cordis.patch.yml)）：
    - 顶层只声明 `inject = ['loader', 'agentPresets']`，绝对不在顶层注入 `systemPrompt`、`tools` 或 `subprocess`。

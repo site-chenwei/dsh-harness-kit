@@ -122,6 +122,12 @@ test('normalizeConfig applies out-of-the-box defaults and supports overrides', (
   assert.deepEqual(defaults.winBash.guard.allowPatterns, [])
   assert.equal(defaults.guard.mode, 'block')
   assert.equal(normalizeConfig({ guard: { mode: 'note' }, winBash: { guard: { mode: 'off' } } }).guard.mode, 'note')
+  const mergedGuard = normalizeConfig({
+    winBash: { guard: { mode: 'note', allowPatterns: ['^make\\b'] } },
+    guard: { mode: 'off' },
+  })
+  assert.equal(mergedGuard.guard.mode, 'off')
+  assert.equal(mergedGuard.guard.allowPatterns.length, 1)
 
   assert.equal(normalizeConfig({ extraSystemPrompt: true }).extraSystemPrompt, DEFAULT_EXTRA_SYSTEM_PROMPT)
   assert.equal(normalizeConfig({ extraSystemPrompt: false }).extraSystemPrompt, '')
@@ -421,6 +427,17 @@ test('apply restores the assemble hook when the plugin is disposed', async () =>
   assert.equal(mock.systemPromptService.assemble, mock.originalAssemble)
 })
 
+test('assemble hook refreshes guard mode across HMR re-apply', async () => {
+  const mock = buildMockHarnessContext()
+  await onFakeWindows(() => apply(mock.ctx, { guard: { mode: 'block' }, winBash: { bashPath: BASH } }), true)
+  const first = await mock.systemPromptService.assemble({})
+  assert.match(first.tools.find(tool => tool.name === 'bash').description, /blocked before execution/)
+
+  await onFakeWindows(() => apply(mock.ctx, { guard: { mode: 'note' }, winBash: { bashPath: BASH } }), true)
+  const second = await mock.systemPromptService.assemble({})
+  assert.doesNotMatch(second.tools.find(tool => tool.name === 'bash').description, /blocked before execution/)
+})
+
 test('apply fails fast when a legacy plugin is still installed', async () => {
   const mock = buildMockHarnessContext({
     entries: [{ options: { id: 'legacy', name: 'dsh-win-bash' } }],
@@ -490,9 +507,12 @@ test('guard blocks high-certainty file-viewing commands', () => {
     ['exec cat a.js', 'cat', 'read'],
     ['bash -l -c "grep -rn foo src"', 'grep', 'grep'],
     ['bash -lc "grep -rn foo src"', 'grep', 'grep'],
+    ['bash --norc -c "grep -rn foo src"', 'grep', 'grep'],
     ['pwsh -Command "Get-Content a.js"', 'get-content', 'read'],
+    ['pwsh -ExecutionPolicy Bypass -Command "Get-Content a.js"', 'get-content', 'read'],
     ['< a.js grep foo', 'grep', 'grep'],
     ['gr"ep" foo a.js', 'grep', 'grep'],
+    ['"C:/Program Files/Git/usr/bin/grep.exe" foo a.js', 'grep', 'grep'],
     ['git --no-optional-locks grep foo', 'git grep', 'grep'],
     ['git --git-dir=.git grep foo', 'git grep', 'grep'],
     ['Get-Content a.js | Select-String foo', 'get-content', 'read'],
@@ -524,6 +544,9 @@ test('guard exempts legitimate pipelines, consumer CLIs, flags, comments, and ac
     'git ls-files -z | xargs -0 echo',
     'rg --version',
     'grep --help',
+    'command -v fd',
+    'command -V rg',
+    'if command -v rg >/dev/null 2>&1; then npm test; fi',
     '# don\'t use cat\nnpm test',
     '# $(cat a.js)\nnpm test',
     'cat <<"EOF" | sqlite3 app.db\nSELECT $(cat secret);\nEOF',

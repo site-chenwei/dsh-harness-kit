@@ -1,6 +1,6 @@
 - insert:
     - id: dsh-harness-kit
-      name: "@site-chenwei/dsh-harness-kit"
+      name: "@chenwei116057/dsh-harness-kit"
       config: {}
 
 - id: preset-standard

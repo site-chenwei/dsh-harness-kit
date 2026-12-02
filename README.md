@@ -1,4 +1,4 @@
-# @site-chenwei/dsh-harness-kit
+# @chenwei116057/dsh-harness-kit
 
 将系统提示词与预设覆写（原 `dsh-default-overrides` 能力）、Shell Schema 约束，以及跨平台的 Shell 文件查看守卫（原 `dsh-win-bash` 能力）合并为一个统一 DeepSeek Harness 插件。
 
@@ -16,7 +16,7 @@
 ## 安装
 
 ```sh
-dsh plugin --profile desktop add @site-chenwei/dsh-harness-kit
+dsh plugin --profile desktop add @chenwei116057/dsh-harness-kit
 ```
 
 或挂载本地开发目录：

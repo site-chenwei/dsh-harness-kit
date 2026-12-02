@@ -8,6 +8,8 @@ Status: implemented
 
 第二轮复审进一步指出：上一轮把会话工具查询写成 `ctx.tools.getAll(agent)`，而实机 DSH 0.2.3-alpha.2 只有 `tools.definitions(scope, toolSet)`，会导致所有 shell 工具在 `pre-execute` 抛 `TypeError`；命令替换预扫描仍会误读注释和 heredoc 正文；PowerShell cmdlet 与 `fd -x/-X` 没有管道/动作参数豁免；`systemPrompt.assemble` 的 sections 过滤在真实宿主无效；`tools/post-execute` 的 `accept` 同时带 `value` 和 `content` 会崩溃，`pendingNotes` 用 `Map<callId>` 会泄漏；另有 `env -i`、`command -p`、`bash -l -c`、`pwsh -Command`、`< file`、词内引号、`git --no-optional-locks` 等绕过。
 
+第三轮复审进一步指出：`command -v`/`command -V` 被误当成执行包装器硬拦；npm 账号 scope 与 `@site-chenwei` 不一致，发版会 404/403；`shellCommandArgument` 的前置选项匹配会吞掉 `-c`/`-Command`，以及引号路径中含空格时被截断；HMR 新旧 fiber 重叠时 `guardMode` 闭包不刷新，且新旧 `guard` 字段混写会整块丢弃。
+
 ## Decision
 
 1. **跨平台接入 `tools/pre-execute`**：新增 `lib/shell-guard.js`，对宿主 `bash` 与 `pwsh` 注册 `tools/pre-execute` 监听器，命中高确定性文件查看命令时返回 `{ kind: 'deny', info: { name: 'POLICY_BLOCKED', code: 'POLICY_BLOCKED' } }`。`note` 模式改为注册 `tools/post-execute`，在工具结果末尾追加 `[note: ...]`。`win_bash` 保留原有的工具内守卫，因为只有它能读取 `script_path` 并返回结构化的 `POLICY_BLOCKED` 失败。
@@ -16,7 +18,7 @@ Status: implemented
 4. **`win_bash` 扫描脚本文件**：`runCall()` 在解析并校验 `script_path` 后读取脚本内容并跑同一套 `evaluateCommandGuard()`，命中时返回带脚本路径的 `POLICY_BLOCKED`，且不启动子进程。
 5. **提示词收窄为 5 条短句**：删除编码纪律、`ask_user_question` 工具名与 `NEVER`/全大写堆叠；保留并行调用、专用工具优先、检索收敛、即决行动、单点验证。编码规范交给宿主 `AGENTS.md`，避免与全局研发规范重复注入。
 6. **配置与生命周期修正**：`normalizeConfig` 不再重复做 Schema 已完成的类型校验，只在默认/上限处做 `timeoutMs` 限幅并告警；`allowPatterns` 直接编译，非法正则由 Schema 拦截。`installAssembleHook` 返回可恢复的 disposer，按引用计数恢复原始 `systemPrompt.assemble`；`disabledTools` 的 250ms 定时器通过 `ctx.effect()` 释放；会话工具通过 `lib/tool-registry.js` 双版本获取，不再依赖 `assemble` 的 `context.agent`。
-7. **迁移与发布工程**：启动时检测 `dsh-win-bash`/`dsh-default-overrides`，发现即报错；`npm run check` 改为逐文件 `node --check` 并用 `&&` 串联；`package.json` 补 `repository`/`homepage`/`bugs`。由于 `dsh-harness-kit` 已被 LaoLiang-agent 的 HarnessKit 0.3.6 占用，包名改为 `@site-chenwei/dsh-harness-kit`。
+7. **迁移与发布工程**：启动时检测 `dsh-win-bash`/`dsh-default-overrides`，发现即报错；`npm run check` 改为逐文件 `node --check` 并用 `&&` 串联；`package.json` 补 `repository`/`homepage`/`bugs`。由于 `dsh-harness-kit` 已被 LaoLiang-agent 的 HarnessKit 0.3.6 占用，且 npm 账号 scope 为 `@chenwei116057`，包名改为 `@chenwei116057/dsh-harness-kit`。
 8. **兼容真实宿主 API**：新增 `lib/tool-registry.js`，优先调用 `tools.definitions(scope, toolSet)`（alpha.2），否则回退 `tools.getAll(scope)`（alpha.3）；`guard.mode: 'off'` 时 `win_bash` 不查询工具集，避免关闭守卫仍因缺方法报错。
 9. **命令替换只从语句阶段提取**：删除对原始 command 的 `extractCommandSubstitutions` 预扫描，改为在 `parseStatements` 剥离注释、heredoc 正文后，从 `stmt.head` 与 `stmt.tailStages` 提取 `$()`/反引号；注释与 heredoc 正文中的内容不再误拦。
 10. **PowerShell 与 fd 的管道豁免**：`Get-Content`/`Get-ChildItem` 等查看型 cmdlet 走 `feedsConsumerCli(stmt)`，`Get-Content | sqlite3`、`Get-ChildItem | Remove-Item` 放行；`fd -x`/`-X`/`--exec*` 视为动作而非查看。
@@ -24,6 +26,10 @@ Status: implemented
 12. **`tools/post-execute` 边界**：deny 的 `reason` 拼上 `nextAction`；`pendingNotes` 改为以 `exec` 对象为键的 `WeakMap`；下游返回含 `value` 的 `accept` 时不追加 `content`，`result.isError === true` 时不追加 note。
 13. **补齐高频绕过**：支持 `env -i`、`command -p`、`exec`、`bash -l -c`、`pwsh -Command`、前置 `< file`、词内拼接引号 `gr"ep"`、`git --no-optional-locks`/`--git-dir`；`extractCommandSubstitutions` 只扫描剥离后的语句。
 14. **配置与提示词收口**：`guard` 提升为顶层配置并保留 `winBash.guard` 兼容回退；`applyShellGuard` 独立 `ctx.inject(['tools'], ...)`；`patchShellToolSchemas` 在 `block` 模式给 `bash`/`pwsh` 补「blocked before execution」；`DEFAULT_EXTRA_SYSTEM_PROMPT` 补回检索收敛短句。
+15. **放行命令存在性探测**：`command -v`/`command -V` 保留原句按查询处理，不剥离为后续命令；仅裸 `command`、`command -p` 或 `command --` 继续剥离并检查后续命令。
+16. **修正 npm 发布 scope**：包名改为 `@chenwei116057/dsh-harness-kit`，与 `npm whoami` 的账号 scope 一致；GitHub 仓库地址仍保留 `site-chenwei`。
+17. **修正 shell 选项与引号路径解析**：`shellCommandArgument` 不再用含 `-` 的宽字符类，POSIX 只匹配短选项簇中的 `c`，PowerShell 显式匹配 `-c`/`-Command` 并跳过 `-ExecutionPolicy <value>`；引号 token 允许空格，`"C:/Program Files/Git/usr/bin/grep.exe"` 可正确归一化。
+18. **HMR 与配置合并**：`installAssembleHook` 在复用的 state 上每次刷新 `guardMode`；`normalizeConfig` 用展开合并 `winBash.guard` 与顶层 `guard`，避免新旧字段混写丢失。
 
 ## Alternatives considered
 
@@ -47,7 +53,7 @@ Status: implemented
 
 ## Verification
 
-- `npm test`：20/20 通过，覆盖配置 Schema（含顶层 `guard`）、默认值、`system-prompt/assemble` 表层过滤、`assemble` 恢复、旧插件冲突、两代工具发现 API、守卫绕过矩阵、`win_bash` 脚本扫描与 `guard.mode: off`、`applyShellGuard` 的 pre/post 监听器与卸载。
+- `npm test`：21/21 通过，覆盖配置 Schema（含顶层 `guard` 与新旧字段合并）、默认值、`system-prompt/assemble` 表层过滤、`assemble` HMR 模式刷新与卸载恢复、旧插件冲突、两代工具发现 API、守卫绕过矩阵（含 `command -v` 与引号路径）、`win_bash` 脚本扫描与 `guard.mode: off`、`applyShellGuard` 的 pre/post 监听器与卸载。
 - `npm run check`：逐文件 `node --check` 通过（`index.js`、`lib/*.js`、`test/plugin.test.mjs`）。
 - `npm pack --dry-run`：核对发布包体只含 `index.js`、`lib/`、`cordis.patch.yml`、`icon.svg`、`README.md`、`LICENSE`。
 - 运行 `write-notes-like-deepseek` 的目录树/格式/归档校验脚本。
