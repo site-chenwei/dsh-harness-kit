@@ -14,6 +14,7 @@ import {
   Config,
   DEFAULT_EXTRA_SYSTEM_PROMPT,
   DEFAULT_TEAM_DELEGATION_PROMPT,
+  DEFAULT_TEAM_TEAMMATE_PROMPT,
   normalizeConfig,
 } from './lib/config.js'
 import {
@@ -44,6 +45,7 @@ export {
   Config,
   DEFAULT_EXTRA_SYSTEM_PROMPT,
   DEFAULT_TEAM_DELEGATION_PROMPT,
+  DEFAULT_TEAM_TEAMMATE_PROMPT,
   normalizeConfig,
   patchShellToolSchemas,
   applyShellGuard,

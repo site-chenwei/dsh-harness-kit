@@ -10,7 +10,7 @@
 - `surfaceContext: false`：停用 `harness-dev-context`，并在宿主 `system-prompt/assemble` 事件中过滤 `harness:source` 与 `app:web-surface`。
 - `patchShellSchemas: true`：当会话存在 `glob`/`grep`/`read`/`edit`/`write` 时，清理 `bash`/`pwsh`/`win_bash` 描述里的 `"ls"` 示例，并按当前 `guard.mode`（`block`/`note`）补充专用工具优先与拦截/提醒提示。
 - `extraSystemPrompt`：在 `order: 200` 注入内置 `## Execution Discipline` 提示段，只有 5 条短句（并行工具调用、专用工具优先、检索收敛、即决行动、单点验证）。
-- `teamDelegation: false`：默认不注入 Team Delegation 提示段；设为 `true` 时在 `order: 210` 注入内置 `## Team Delegation` 模板，也可用字符串自定义。
+- `teamDelegation: false`：默认关闭；设为 `true` 时在宿主 `TEAM_POLICY` 之后（`order: 610`）注册动态 section，按 `agentTeams.isEnabled(agent)` 运行时门控并区分 Lead 与 Teammate（普通非 Team 会话 0 token 开销）；传字符串时仅覆盖 Lead 提示词（Teammate 不追加额外段落）。
 - Shell 守卫：在 macOS/Linux 的宿主 `bash`、Windows 的 `pwsh` 以及 Windows 的 `win_bash` 上运行同一套词法守卫，默认 `mode: block`。
 - `winBash`（仅 Windows `danger-full-access` 会话激活）：注册 `win_bash`（冲突回退 `bash`），并在执行前运行分层守卫。
 
@@ -58,7 +58,7 @@ dsh plugin --profile desktop add link:/path/to/dsh-harness-kit
 | `patchShellSchemas` | `boolean` | `true` | 是否在 `systemPrompt.assemble` 返回值中修补 shell 工具 Schema |
 | `disabledTools` | `string[]` | `[]` | 禁用 `standard` 预设中指定的行 ID；未知 ID 会告警并跳过，不影响预设加载 |
 | `extraSystemPrompt` | `boolean \| string` | `true`（内置模板） | `true`/省略用内置模板；`false` 或空串关闭；字符串覆盖 |
-| `teamDelegation` | `boolean \| string` | `false` | `true` 启用内置 `## Team Delegation` 模板；字符串覆盖；`false`/空串关闭 |
+| `teamDelegation` | `boolean \| string` | `false` | `true` 启用内置 Lead/Teammate 模板（随 `agentTeams.isEnabled` 动态生效）；字符串仅覆盖 Lead 模板；`false`/空串关闭 |
 | `guard.mode` | `'block' \| 'note' \| 'off'` | `'block'` | 跨平台守卫：对 `bash`/`pwsh` 与 `win_bash` 统一生效 |
 | `guard.allowPatterns` | `string[]` | `[]` | 放行特殊命令的正则白名单 |
 | `winBash.enabled` | `boolean` | `true` | 仅 Windows 生效，关闭后不注册 `win_bash` |
@@ -69,7 +69,7 @@ dsh plugin --profile desktop add link:/path/to/dsh-harness-kit
 
 `guard` 是跨平台配置；`winBash.guard` 仅作为旧配置兼容回退。`winBash.enabled`/`bashPath`/`timeoutMs` 仍只影响 `win_bash`。
 
-`teamDelegation` 与 `extraSystemPrompt` 是两个独立 section：前者只在启用 Team 模式的会话中有意义，默认关闭以免非协作会话为提示词付费；需要时在 profile 中设置 `teamDelegation: true` 即可。
+`teamDelegation` 与 `extraSystemPrompt` 是两个独立 section：前者只在 `agentTeams.isEnabled(agent)` 为真时才动态渲染，Lead 获得委派决策与验收规范，Teammate 仅获得精简边界约束；非 Team 会话与未挂载 `agentTeams` 的环境返回空串（0 token 成本），因此可在 profile 中放心设置 `teamDelegation: true`。
 
 ## Shell 守卫规则与防误拦机制
 

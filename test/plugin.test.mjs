@@ -6,6 +6,7 @@ import {
   Config,
   DEFAULT_EXTRA_SYSTEM_PROMPT,
   DEFAULT_TEAM_DELEGATION_PROMPT,
+  DEFAULT_TEAM_TEAMMATE_PROMPT,
   apply,
   applyShellGuard,
   createWinBashDefinition,
@@ -121,6 +122,7 @@ test('normalizeConfig applies out-of-the-box defaults and supports overrides', (
   assert.match(defaults.extraSystemPrompt, /## Execution Discipline/)
   assert.doesNotMatch(defaults.extraSystemPrompt, /Code minimalism|ask_user_question|NEVER/)
   assert.equal(defaults.teamDelegation, '')
+  assert.equal(defaults.teamTeammatePrompt, '')
   assert.equal(defaults.winBash.enabled, true)
   assert.equal(defaults.winBash.timeoutMs, 120_000)
   assert.equal(defaults.winBash.guard.mode, 'block')
@@ -139,10 +141,15 @@ test('normalizeConfig applies out-of-the-box defaults and supports overrides', (
   assert.equal(normalizeConfig({ extraSystemPrompt: '   ' }).extraSystemPrompt, '')
   assert.equal(normalizeConfig({ extraSystemPrompt: '  Custom rule.  ' }).extraSystemPrompt, 'Custom rule.')
   assert.equal(normalizeConfig({ teamDelegation: true }).teamDelegation, DEFAULT_TEAM_DELEGATION_PROMPT)
+  assert.equal(normalizeConfig({ teamDelegation: true }).teamTeammatePrompt, DEFAULT_TEAM_TEAMMATE_PROMPT)
   assert.match(normalizeConfig({ teamDelegation: true }).teamDelegation, /## Team Delegation/)
+  assert.match(DEFAULT_TEAM_DELEGATION_PROMPT, /end your turn instead of polling or calling `wait_agent`/)
+  assert.doesNotMatch(DEFAULT_TEAM_DELEGATION_PROMPT, /action `reassign`/)
   assert.equal(normalizeConfig({ teamDelegation: false }).teamDelegation, '')
+  assert.equal(normalizeConfig({ teamDelegation: false }).teamTeammatePrompt, '')
   assert.equal(normalizeConfig({ teamDelegation: '   ' }).teamDelegation, '')
   assert.equal(normalizeConfig({ teamDelegation: '  Custom team rule.  ' }).teamDelegation, 'Custom team rule.')
+  assert.equal(normalizeConfig({ teamDelegation: '  Custom team rule.  ' }).teamTeammatePrompt, '')
 
   const warnings = []
   const clamped = normalizeConfig(
@@ -291,7 +298,13 @@ function buildMockHarnessContext(options = {}) {
 
   const systemPromptService = {
     assemble: originalAssemble,
-    getSectionOrder: name => (name === 'TOOL_BASH' ? 1000 : undefined),
+    getSectionOrder: (name) => {
+      if (name === 'TOOL_BASH') return 1000
+      if (name === 'TEAM_POLICY') {
+        return Object.hasOwn(options, 'teamPolicyOrder') ? options.teamPolicyOrder : 600
+      }
+      return undefined
+    },
     section(sec) {
       sections.push(sec)
       return () => {}
@@ -326,6 +339,8 @@ function buildMockHarnessContext(options = {}) {
     get(key) {
       if (key === 'sandboxPolicy') return { resolve: () => ({ mode: 'danger-full-access' }) }
       if (key === 'workingDirectory') return { ensure: async () => 'C:\\ws' }
+      if (key === 'agentTeams' && Object.hasOwn(options, 'agentTeams')) return options.agentTeams
+      if (key === 'subagents' && Object.hasOwn(options, 'subagents')) return options.subagents
       return services.get(key)
     },
     effect(factory) {
@@ -433,9 +448,9 @@ test('apply wires overrides, ready ordering, surface suppression, extra prompt, 
 
   const teamSec = mock.sections.find(s => s.name === 'dsh-harness-kit:team-delegation')
   assert.ok(teamSec)
-  assert.equal(teamSec.order, 210)
+  assert.equal(teamSec.order, 610)
   assert.equal(teamSec.interpolate, false)
-  assert.equal(teamSec.text, DEFAULT_TEAM_DELEGATION_PROMPT)
+  assert.equal(typeof teamSec.text, 'function')
   assert.match(teamSec.retirement, /dsh-harness-kit:team-delegation/)
 
   const agentObj = {}
@@ -974,6 +989,117 @@ test('win_bash is inactive on non-win32 or when winBash.enabled is false', async
   await onFakeWindows(() => apply(disabledMock.ctx, { winBash: { enabled: false } }), true)
   assert.equal(disabledMock.registrations.length, 0)
   assert.ok(disabledMock.infos.some(m => /disabled by configuration/.test(m)))
+})
+
+test('teamDelegation gates on agentTeams.isEnabled and splits Lead vs Teammate prompts', async () => {
+  const leadAgent = { id: 'lead-1', session: { header: { origin: 'user' } } }
+  const workerAgent = { id: 'worker-1', session: { header: { origin: 'subagent' } } }
+
+  // 1. agent === undefined, missing agentTeams, false, SubagentError(UNAUTHORIZED), unexpected error
+  const noServiceMock = buildMockHarnessContext()
+  await apply(noServiceMock.ctx, { teamDelegation: true, winBash: { enabled: false } })
+  const noServiceSec = noServiceMock.sections.find(s => s.name === 'dsh-harness-kit:team-delegation')
+  assert.equal(noServiceSec.text({}), '')
+  assert.equal(noServiceSec.text({ agent: leadAgent }), '')
+
+  let enabledFlag = false
+  let throwUnauthorized = false
+  let throwUnexpected = false
+  let namesMode = 'namesOf'
+  let namesUnauthorized = false
+
+  const dynamicMock = buildMockHarnessContext({
+    agentTeams: {
+      isEnabled(agent) {
+        if (throwUnauthorized) {
+          const err = new Error('unauthorized')
+          err.name = 'SubagentError'
+          err.code = 'UNAUTHORIZED'
+          throw err
+        }
+        if (throwUnexpected) throw new Error('boom')
+        return enabledFlag && agent !== undefined
+      },
+    },
+    subagents: {
+      namesOf(agent) {
+        if (namesUnauthorized) {
+          const err = new Error('unauthorized')
+          err.name = 'SubagentError'
+          err.code = 'UNAUTHORIZED'
+          throw err
+        }
+        if (namesMode !== 'namesOf') return undefined
+        return agent === leadAgent ? { self: 'lead', parent: undefined } : { self: 'worker', parent: 'lead' }
+      },
+    },
+  })
+  await apply(dynamicMock.ctx, { teamDelegation: true, winBash: { enabled: false } })
+  const teamSec = dynamicMock.sections.find(s => s.name === 'dsh-harness-kit:team-delegation')
+
+  assert.equal(teamSec.text({ agent: leadAgent }), '')
+  throwUnauthorized = true
+  assert.equal(teamSec.text({ agent: leadAgent }), '')
+  throwUnauthorized = false
+  throwUnexpected = true
+  assert.throws(() => teamSec.text({ agent: leadAgent }), /boom/)
+  throwUnexpected = false
+
+  // 2. Team enabled: Lead vs Teammate via namesOf
+  enabledFlag = true
+  assert.equal(teamSec.text({ agent: leadAgent }), DEFAULT_TEAM_DELEGATION_PROMPT)
+  assert.equal(teamSec.text({ agent: workerAgent }), DEFAULT_TEAM_TEAMMATE_PROMPT)
+
+  // 3. Unauthorized from subagents.namesOf fails closed to ''
+  namesUnauthorized = true
+  assert.equal(teamSec.text({ agent: workerAgent }), '')
+  namesUnauthorized = false
+
+  // 4. Fallback via rootOf when namesOf is absent
+  const rootOfMock = buildMockHarnessContext({
+    agentTeams: { isEnabled: () => true },
+    subagents: { rootOf: () => leadAgent },
+  })
+  await apply(rootOfMock.ctx, { teamDelegation: true, winBash: { enabled: false } })
+  const rootOfSec = rootOfMock.sections.find(s => s.name === 'dsh-harness-kit:team-delegation')
+  assert.equal(rootOfSec.text({ agent: leadAgent }), DEFAULT_TEAM_DELEGATION_PROMPT)
+  assert.equal(rootOfSec.text({ agent: workerAgent }), DEFAULT_TEAM_TEAMMATE_PROMPT)
+
+  // 5. Fallback via session.header.origin when subagents service is absent
+  const originMock = buildMockHarnessContext({
+    agentTeams: { isEnabled: () => true },
+  })
+  await apply(originMock.ctx, { teamDelegation: true, winBash: { enabled: false } })
+  const originSec = originMock.sections.find(s => s.name === 'dsh-harness-kit:team-delegation')
+  assert.equal(originSec.text({ agent: leadAgent }), DEFAULT_TEAM_DELEGATION_PROMPT)
+  assert.equal(originSec.text({ agent: workerAgent }), DEFAULT_TEAM_TEAMMATE_PROMPT)
+
+  // 6. Custom string applies only to Lead when Team is enabled; Teammate & non-Team get ''
+  let customTeamEnabled = true
+  const customMock = buildMockHarnessContext({
+    agentTeams: { isEnabled: () => customTeamEnabled },
+    subagents: { namesOf: agent => (agent === leadAgent ? { self: 'lead', parent: undefined } : { self: 'worker', parent: 'lead' }) },
+  })
+  await apply(customMock.ctx, { teamDelegation: 'Custom Lead guidance.', winBash: { enabled: false } })
+  const customSec = customMock.sections.find(s => s.name === 'dsh-harness-kit:team-delegation')
+  assert.equal(customSec.text({ agent: leadAgent }), 'Custom Lead guidance.')
+  assert.equal(customSec.text({ agent: workerAgent }), '')
+  customTeamEnabled = false
+  assert.equal(customSec.text({ agent: leadAgent }), '')
+
+  // 7. teamDelegation: false registers no section
+  const disabledMock = buildMockHarnessContext()
+  await apply(disabledMock.ctx, { teamDelegation: false, winBash: { enabled: false } })
+  assert.equal(disabledMock.sections.some(s => s.name === 'dsh-harness-kit:team-delegation'), false)
+
+  // 8. Section order follows TEAM_POLICY + 10 with fallback to 610
+  const missingOrderMock = buildMockHarnessContext({ teamPolicyOrder: undefined })
+  await apply(missingOrderMock.ctx, { teamDelegation: true, winBash: { enabled: false } })
+  assert.equal(missingOrderMock.sections.find(s => s.name === 'dsh-harness-kit:team-delegation').order, 610)
+
+  const customOrderMock = buildMockHarnessContext({ teamPolicyOrder: 700 })
+  await apply(customOrderMock.ctx, { teamDelegation: true, winBash: { enabled: false } })
+  assert.equal(customOrderMock.sections.find(s => s.name === 'dsh-harness-kit:team-delegation').order, 710)
 })
 
 test('cordis.patch.yml matches package name and declares expected inject wiring', () => {

@@ -37,6 +37,7 @@ Team Delegation 规则此前以 `personaSuffix` 的形式跟随所有会话注�
 
 - **收益**：默认关闭，普通会话不付 Team 提示词成本；启用后获得与插件生命周期一致的 section 注册、retirement 与 HMR 重建；自定义字符串可覆盖内置模板。
 - **代价与限制**：提示词一旦启用仍是每请求固定成本；插件不能按 Team 模式自动切换，需要用户在 profile 中配置；若 `personaSuffix` 仍保留原文，启用本项会造成两套 Team 规则重复注入。
+- **后续演进**：本文中的静态全局注入方式、`order: 210` 及初版模板正文已被 [2026-12-02-team-delegation-runtime-gating.md](./2026-12-02-team-delegation-runtime-gating.md) 取代；`teamDelegation` 配置键、默认关闭策略与独立 section 结构继续保留。
 
 ## Verification
 
