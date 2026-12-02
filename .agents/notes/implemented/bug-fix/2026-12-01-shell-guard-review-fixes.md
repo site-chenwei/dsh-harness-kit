@@ -30,6 +30,10 @@ Status: implemented
 16. **修正 npm 发布 scope**：包名改为 `@chenwei116057/dsh-harness-kit`，与 `npm whoami` 的账号 scope 一致；GitHub 仓库地址仍保留 `site-chenwei`。
 17. **修正 shell 选项与引号路径解析**：`shellCommandArgument` 不再用含 `-` 的宽字符类，POSIX 只匹配短选项簇中的 `c`，PowerShell 显式匹配 `-c`/`-Command` 并跳过 `-ExecutionPolicy <value>`；引号 token 允许空格，`"C:/Program Files/Git/usr/bin/grep.exe"` 可正确归一化。
 18. **HMR 与配置合并**：`installAssembleHook` 在复用的 state 上每次刷新 `guardMode`；`normalizeConfig` 用展开合并 `winBash.guard` 与顶层 `guard`，避免新旧字段混写丢失。
+19. **补齐非 Windows 宿主 `bash`/`pwsh` 与 `win_bash` 的守卫体验差异**：
+    - `lib/tool-registry.js` 抽取 `visibleTools()` 同时返回可见工具定义数组，供 `shell-guard.js` 一次查询同时获取工具名集合与宿主工具 `parameters.properties`。
+    - `lib/guard.js` 导出 `detectLeadingCd()` 并扩展 `leadingCdNote(command, cwd, toolName, resolvePath, options)` 支持 `caseInsensitive` 与 `workdirParam`（并修复 POSIX 根目录 `/` 末尾斜杠归一化）；`shell-guard.js` 仅在命中前导 `cd` 且未被 `block` 拒绝时按需解析 `workdir`/`cwd` 或 `workingDirectory`，在 `tools/post-execute` 输出 `[note: ...]`（若工具 schema 无 `workdir`/`cwd` 参数则仅报同目录 `redundant` 而不编造参数名）。
+    - `lib/overrides.js` 的 `patchShellToolSchemas` 在 `guardMode === 'note'` 时补充与 `win_bash` 一致的 `Pure shell file-viewing commands are reported with a reminder.`。
 
 ## Alternatives considered
 
@@ -45,6 +49,12 @@ Status: implemented
 
 实现更省事，但旧提示词约 600 token 且与全局 `AGENTS.md` 的研发规范几乎逐条重复；同时「执行前拦截」是写死的，`guard.mode: off` 时会变成假话。改为按模式生成说明并收窄提示词，减少每轮上下文负担。
 
+### 把 `winBash` 改名并扩到全平台（或去掉 `decision.value` 防护）
+
+将 `winBash` 改名为全平台 `guarded_bash` 会在 macOS/Linux 上引入与宿主 `bash` 功能重叠的第二个 shell 工具，且受限于 `danger-full-access` 与纯前台约束；仅改配置名仍只在 Windows 注册则会导致非 Windows 配置字段静默失效。跨平台拦截由 `tools/pre-execute` 挂载在宿主原生 `bash`/`pwsh` 上即可覆盖，无需另起工具。
+
+`tools/post-execute` 仍保留 `if (Object.hasOwn(decision, 'value')) return decision`：DSH 宿主中 `accept` 同时携带 `value` 与 `content` 会崩溃，向未知结构化 `value` 注入字段也可能破坏 schema 校验；常规宿主 `bash`/`pwsh` 的 `next()` 返回不含 `value` 的 `{ kind: 'accept' }`，`[note: ...]` 可正常追加。
+
 ## Consequences
 
 - **收益**：macOS/Linux 与 Windows 的 `bash`/`pwsh` 都有运行时拦截；守卫不再因一条 `pwd`/`echo` 降级；审查列出的路径、后缀、前缀、命令替换、`xargs`、`-h`、`${#x}`、脚本文件等绕过面都有回归用例；插件卸载后 `systemPrompt.assemble` 能恢复，定时器会清理；两代 DSH 的工具发现 API 都兼容。
@@ -53,7 +63,7 @@ Status: implemented
 
 ## Verification
 
-- `npm test`：21/21 通过，覆盖配置 Schema（含顶层 `guard` 与新旧字段合并）、默认值、`system-prompt/assemble` 表层过滤、`assemble` HMR 模式刷新与卸载恢复、旧插件冲突、两代工具发现 API、守卫绕过矩阵（含 `command -v` 与引号路径）、`win_bash` 脚本扫描与 `guard.mode: off`、`applyShellGuard` 的 pre/post 监听器与卸载。
+- `npm test`：22/22 通过，覆盖配置 Schema（含顶层 `guard` 与新旧字段合并）、默认值、`system-prompt/assemble` 表层过滤、`assemble` HMR 模式刷新与卸载恢复、旧插件冲突、两代工具发现 API、守卫绕过矩阵（含 `command -v` 与引号路径）、`win_bash` 脚本扫描与 `guard.mode: off`、`patchShellToolSchemas` 三种模式文案、`applyShellGuard` 的 pre/post 监听器、POSIX `leadingCdNote`（大小写敏感、`workdir`/`cwd`/无目录参数适配、显式 `workdir`、拦截时不查 `workingDirectory`）与卸载。
 - `npm run check`：逐文件 `node --check` 通过（`index.js`、`lib/*.js`、`test/plugin.test.mjs`）。
 - `npm pack --dry-run`：核对发布包体只含 `index.js`、`lib/`、`cordis.patch.yml`、`icon.svg`、`README.md`、`LICENSE`。
 - 运行 `write-notes-like-deepseek` 的目录树/格式/归档校验脚本。

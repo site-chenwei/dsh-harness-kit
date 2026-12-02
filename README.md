@@ -8,7 +8,7 @@
 
 - `includeHarnessIdentity: false`：隐藏宿主身份开场白。
 - `surfaceContext: false`：停用 `harness-dev-context`，并在宿主 `system-prompt/assemble` 事件中过滤 `harness:source` 与 `app:web-surface`。
-- `patchShellSchemas: true`：当会话存在 `glob`/`grep`/`read`/`edit`/`write` 时，清理 `bash`/`pwsh`/`win_bash` 描述里的 `"ls"` 示例并补充专用工具优先提示。
+- `patchShellSchemas: true`：当会话存在 `glob`/`grep`/`read`/`edit`/`write` 时，清理 `bash`/`pwsh`/`win_bash` 描述里的 `"ls"` 示例，并按当前 `guard.mode`（`block`/`note`）补充专用工具优先与拦截/提醒提示。
 - `extraSystemPrompt`：在 `order: 200` 注入内置 `## Execution Discipline` 提示段，只有 5 条短句（并行工具调用、专用工具优先、检索收敛、即决行动、单点验证）。
 - Shell 守卫：在 macOS/Linux 的宿主 `bash`、Windows 的 `pwsh` 以及 Windows 的 `win_bash` 上运行同一套词法守卫，默认 `mode: block`。
 - `winBash`（仅 Windows `danger-full-access` 会话激活）：注册 `win_bash`（冲突回退 `bash`），并在执行前运行分层守卫。
@@ -70,7 +70,7 @@ dsh plugin --profile desktop add link:/path/to/dsh-harness-kit
 
 守卫由 `lib/guard.js` 提供词法解析，并分两层接入：
 
-- 宿主 `bash`/`pwsh`：注册 `tools/pre-execute`，在工具执行前返回 `deny`（`POLICY_BLOCKED`）；`note` 模式通过 `tools/post-execute` 在结果末尾追加 `[note: ...]`。
+- 宿主 `bash`/`pwsh`：注册 `tools/pre-execute`，在工具执行前返回 `deny`（`POLICY_BLOCKED`）；`note` 模式与冗余前导 `cd <dir> &&` 提醒（`leadingCdNote`）通过 `tools/post-execute` 在常规文本结果末尾追加 `[note: ...]`（若下游 `accept` 携带结构化 `value` 或已出错则跳过，避免破坏宿主结果校验）。
 - `win_bash`：在 `runCall()` 内直接调用 `evaluateCommandGuard()`，对 `command` 与 `script_path` 读取到的脚本内容都进行扫描；命中时返回结构化 `POLICY_BLOCKED`，不启动子进程。
 
 词法扫描会跳过单双引号、反斜杠转义、heredoc 正文与 `#` 注释，并识别 `;`/`&`/`&&`/`||`/`|`/换行分隔的语句和管道下游消费者。已覆盖的绕过写法包括：命令路径与 `.exe` 后缀、`\grep`、`timeout`/`nice`/`stdbuf`/`nohup`/`env -i`/`command -p`/`exec` 前缀、`bash -l -c`/`pwsh -Command`、`$()` 与反引号、`xargs grep`、`grep -h`、`echo ${#x}; cat ...`、`gr"ep"` 词内引号、`< file` 前置输入重定向、`git --no-optional-locks`/`--git-dir` 全局参数、`tree`/`fd`/`nl`/`less`/`more`、`ls -la`、PowerShell `Get-Content`/`Select-String`/`Get-ChildItem` 及别名，以及 `script_path`。

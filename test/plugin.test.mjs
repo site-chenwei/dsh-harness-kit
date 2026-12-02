@@ -144,13 +144,13 @@ test('normalizeConfig applies out-of-the-box defaults and supports overrides', (
   assert.ok(warnings.some(msg => /capped at 600000/.test(msg)))
 })
 
-test('patchShellToolSchemas strips ls example and avoids double-appending', () => {
+test('patchShellToolSchemas strips ls example and aligns guard mode wording without double-appending', () => {
   const withoutDedicated = [
     { name: 'bash', description: 'Run bash.', parameters: { properties: { description: { description: '"ls" → "List files in current directory"; "git status" → "Status"' } } } },
   ]
   assert.equal(patchShellToolSchemas(withoutDedicated), withoutDedicated)
 
-  const tools = [
+  const makeTools = winBashDesc => [
     { name: 'glob' },
     { name: 'grep' },
     { name: 'read' },
@@ -166,18 +166,43 @@ test('patchShellToolSchemas strips ls example and avoids double-appending', () =
     },
     {
       name: 'win_bash',
-      description: 'Use this tool for POSIX work. NEVER use this tool for file search.',
+      description: winBashDesc,
     },
   ]
 
-  const patched = patchShellToolSchemas(tools, 'note')
-  const bash = patched.find(t => t.name === 'bash')
-  assert.match(bash.description, /NEVER use this tool for file search/)
-  assert.match(bash.description, /use glob, grep, read instead/)
-  assert.equal(bash.parameters.properties.description.description, '"npm test" → "Run tests"')
+  const blocked = patchShellToolSchemas(
+    makeTools('Use this tool for POSIX work. NEVER use this tool for file search. Pure shell file-viewing commands are blocked before execution.'),
+    'block',
+  )
+  const blockedBash = blocked.find(t => t.name === 'bash')
+  assert.match(blockedBash.description, /NEVER use this tool for file search/)
+  assert.match(blockedBash.description, /use glob, grep, read instead/)
+  assert.match(blockedBash.description, /blocked before execution\./)
+  assert.equal(blockedBash.parameters.properties.description.description, '"npm test" → "Run tests"')
+  assert.equal(
+    blocked.find(t => t.name === 'win_bash').description,
+    'Use this tool for POSIX work. NEVER use this tool for file search. Pure shell file-viewing commands are blocked before execution.',
+  )
 
-  const winBash = patched.find(t => t.name === 'win_bash')
-  assert.equal(winBash.description, 'Use this tool for POSIX work. NEVER use this tool for file search.')
+  const noted = patchShellToolSchemas(
+    makeTools('Use this tool for POSIX work. NEVER use this tool for file search. Pure shell file-viewing commands are reported with a reminder.'),
+    'note',
+  )
+  const notedBash = noted.find(t => t.name === 'bash')
+  assert.match(notedBash.description, /reported with a reminder\./)
+  assert.doesNotMatch(notedBash.description, /blocked before execution/)
+  assert.equal(
+    noted.find(t => t.name === 'win_bash').description,
+    'Use this tool for POSIX work. NEVER use this tool for file search. Pure shell file-viewing commands are reported with a reminder.',
+  )
+
+  const off = patchShellToolSchemas(
+    makeTools('Use this tool for POSIX work. NEVER use this tool for file search.'),
+    'off',
+  )
+  const offBash = off.find(t => t.name === 'bash')
+  assert.doesNotMatch(offBash.description, /blocked before execution|reported with a reminder/)
+  assert.equal(off.find(t => t.name === 'win_bash').description, 'Use this tool for POSIX work. NEVER use this tool for file search.')
 })
 
 function buildMockHarnessContext(options = {}) {
@@ -435,7 +460,9 @@ test('assemble hook refreshes guard mode across HMR re-apply', async () => {
 
   await onFakeWindows(() => apply(mock.ctx, { guard: { mode: 'note' }, winBash: { bashPath: BASH } }), true)
   const second = await mock.systemPromptService.assemble({})
-  assert.doesNotMatch(second.tools.find(tool => tool.name === 'bash').description, /blocked before execution/)
+  const secondBashDesc = second.tools.find(tool => tool.name === 'bash').description
+  assert.doesNotMatch(secondBashDesc, /blocked before execution/)
+  assert.match(secondBashDesc, /reported with a reminder/)
 })
 
 test('apply fails fast when a legacy plugin is still installed', async () => {
@@ -747,6 +774,116 @@ test('applyShellGuard uses definitions on alpha.2 and skips notes for value/erro
   const failed = await post(exec, { isError: true, content: [] }, async () => ({ kind: 'accept', content: [{ type: 'text', text: 'failed' }] }))
   assert.deepEqual(failed.content, [{ type: 'text', text: 'failed' }])
   for (const dispose of disposers) dispose()
+})
+
+test('applyShellGuard emits POSIX leadingCdNote, adapts dir param name, and skips workingDirectory on block', async () => {
+  const platformDescriptor = Object.getOwnPropertyDescriptor(process, 'platform')
+  Object.defineProperty(process, 'platform', { value: 'darwin' })
+
+  try {
+    const setup = (bashSchema, sessionDir = '/ws') => {
+      const listeners = new Map()
+      const disposers = []
+      let ensureCalls = 0
+      const ctx = {
+        tools: {
+          definitions: () => [
+            ...['glob', 'grep', 'read', 'edit', 'write'].map(name => ({ name })),
+            { name: 'bash', ...(bashSchema === undefined ? {} : { parameters: bashSchema }) },
+          ],
+        },
+        get(name) {
+          if (name === 'workingDirectory') {
+            return {
+              async ensure() {
+                ensureCalls++
+                return sessionDir
+              },
+            }
+          }
+          return undefined
+        },
+        on(event, handler) {
+          if (!listeners.has(event)) listeners.set(event, [])
+          listeners.get(event).push(handler)
+          return () => listeners.set(event, listeners.get(event).filter(current => current !== handler))
+        },
+        effect(factory) {
+          const dispose = factory()
+          if (typeof dispose === 'function') disposers.push(dispose)
+        },
+      }
+      applyShellGuard(ctx, { mode: 'block', allowPatterns: [] })
+      return {
+        pre: listeners.get('tools/pre-execute')[0],
+        post: listeners.get('tools/post-execute')[0],
+        getEnsureCalls: () => ensureCalls,
+        dispose: () => disposers.forEach(fn => fn()),
+      }
+    }
+
+    const runNote = async (harness, args) => {
+      const exec = { name: 'bash', callId: 'call-cd', arguments: args, agent: {} }
+      const preDecision = await harness.pre(exec, async () => ({ kind: 'allow' }))
+      assert.equal(preDecision.kind, 'allow')
+      const postDecision = await harness.post(
+        exec,
+        { isError: false, content: [{ type: 'text', text: 'ok' }] },
+        async () => ({ kind: 'accept', content: [{ type: 'text', text: 'ok' }] }),
+      )
+      return postDecision.content.at(-1)?.text ?? ''
+    }
+
+    // 1. Redundant leading cd in POSIX
+    const withWorkdir = setup({ type: 'object', properties: { command: {}, workdir: {} } })
+    assert.match(
+      await runNote(withWorkdir, { command: 'cd /ws && npm test' }),
+      /^\[note: redundant "cd \/ws" — bash already runs in \/ws;/,
+    )
+
+    // 2. POSIX case sensitivity + schema-aware dir param (workdir / cwd / none)
+    assert.match(
+      await runNote(withWorkdir, { command: 'cd /Ws && npm test' }),
+      /^\[note: avoid leading "cd \/Ws" — bash starts in \/ws; pass workdir instead/,
+    )
+
+    // 3. Combined note: leading cd + ls downgrade in a genuine-action command
+    const combinedNote = await runNote(withWorkdir, { command: 'cd /ws && npm run build && ls dist' })
+    assert.match(combinedNote, /^\[note: redundant "cd \/ws".*avoid "ls" in bash/)
+
+    // 4. Explicit arguments.workdir takes precedence over session dir without querying workingDirectory
+    const beforeExplicit = withWorkdir.getEnsureCalls()
+    const explicitNote = await runNote(withWorkdir, { command: 'cd /opt/app && npm test', workdir: '/opt/app' })
+    assert.match(explicitNote, /^\[note: redundant "cd \/opt\/app" — bash already runs in \/opt\/app;/)
+    assert.equal(withWorkdir.getEnsureCalls(), beforeExplicit)
+
+    // 5. Blocked command denies immediately without calling workingDirectory.ensure
+    const beforeBlock = withWorkdir.getEnsureCalls()
+    const denied = await withWorkdir.pre(
+      { name: 'bash', callId: 'call-block', arguments: { command: "cd /ws && find . -name '*.js'" }, agent: {} },
+      async () => ({ kind: 'allow' }),
+    )
+    assert.equal(denied.kind, 'deny')
+    assert.equal(withWorkdir.getEnsureCalls(), beforeBlock)
+    withWorkdir.dispose()
+
+    const withCwd = setup({ type: 'object', properties: { command: {}, cwd: {} } })
+    assert.match(
+      await runNote(withCwd, { command: 'cd /other && npm test' }),
+      /^\[note: avoid leading "cd \/other" — bash starts in \/ws; pass cwd instead/,
+    )
+    withCwd.dispose()
+
+    const withoutDirParam = setup({ type: 'object', properties: { command: {} } })
+    assert.equal(await runNote(withoutDirParam, { command: 'cd /other && npm test' }), 'ok')
+    assert.match(
+      await runNote(withoutDirParam, { command: 'cd /ws && npm test' }),
+      /^\[note: redundant "cd \/ws" — bash already runs in \/ws;/,
+    )
+    withoutDirParam.dispose()
+  } finally {
+    Object.defineProperty(process, 'platform', platformDescriptor)
+  }
 })
 
 test('win_bash does not query the tool registry when the guard is off', async () => {
