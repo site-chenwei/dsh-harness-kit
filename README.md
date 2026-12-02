@@ -54,7 +54,7 @@ dsh plugin --profile desktop add link:/path/to/dsh-harness-kit
 | `includeHarnessIdentity` | `boolean` | `false` | 控制宿主 `system-prompt` 身份段 |
 | `surfaceContext` | `boolean` | `false` | 控制 Web 表层提示段与 `DSH_WEB_URL` |
 | `patchShellSchemas` | `boolean` | `true` | 是否在 `systemPrompt.assemble` 返回值中修补 shell 工具 Schema |
-| `disabledTools` | `string[]` | `[]` | 禁用 `standard` 预设中指定的行 ID |
+| `disabledTools` | `string[]` | `[]` | 禁用 `standard` 预设中指定的行 ID；未知 ID 会告警并跳过，不影响预设加载 |
 | `extraSystemPrompt` | `boolean \| string` | `true`（内置模板） | `true`/省略用内置模板；`false` 或空串关闭；字符串覆盖 |
 | `guard.mode` | `'block' \| 'note' \| 'off'` | `'block'` | 跨平台守卫：对 `bash`/`pwsh` 与 `win_bash` 统一生效 |
 | `guard.allowPatterns` | `string[]` | `[]` | 放行特殊命令的正则白名单 |

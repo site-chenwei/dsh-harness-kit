@@ -386,7 +386,7 @@ function buildMockHarnessContext(options = {}) {
 test('apply wires overrides, ready ordering, surface suppression, extra prompt, and win_bash', async () => {
   const mock = buildMockHarnessContext()
   await onFakeWindows(() => apply(mock.ctx, {
-    disabledTools: ['tool-web'],
+    disabledTools: ['tool-web', 'typo-row'],
     winBash: { bashPath: BASH },
   }), true)
 
@@ -405,11 +405,14 @@ test('apply wires overrides, ready ordering, surface suppression, extra prompt, 
   })
   assert.equal(presetOut.plugins.find(p => p.id === 'tool-web').disabled, true)
   assert.equal(presetOut.plugins.find(p => p.id === 'persona').disabled, undefined)
+  assert.ok(mock.warnings.some(w => /disabledTools names "typo-row".*not a row of the standard preset.*skipping/.test(w)))
 
-  assert.throws(
-    () => mock.runConfigHook(mock.FakeAgentPreset, { id: 'standard', plugins: [{ id: 'persona' }] }),
-    /not a row of the standard preset/,
+  const unchanged = mock.runConfigHook(
+    mock.FakeAgentPreset,
+    { id: 'standard', plugins: [{ id: 'persona' }] },
   )
+  assert.deepEqual(unchanged, { id: 'standard', plugins: [{ id: 'persona' }] })
+  assert.ok(mock.warnings.some(w => /disabledTools names "tool-web".*not a row of the standard preset.*skipping/.test(w)))
 
   const extraSec = mock.sections.find(s => s.name === 'dsh-harness-kit:extra-system-prompt')
   assert.ok(extraSec)
