@@ -20,7 +20,7 @@ Status: implemented
    - 内部模块加载（`@deepseek-ai/dsh-agent-preset`、`@deepseek-ai/dsh-system-prompt` 等）采用容错导入，缺失时仅降级告警，不阻塞 `win_bash` 注册。
 2. **开箱即用默认配置与内置提示模板**（见 [config.js](../../../../lib/config.js)）：
    - 默认 `includeHarnessIdentity: false`、`surfaceContext: false`、`patchShellSchemas: true`、`extraSystemPrompt: DEFAULT_EXTRA_SYSTEM_PROMPT`、`guard.mode: 'block'`、`winBash.enabled: true`；`winBash.guard` 保留为旧配置兼容别名。
-   - `extraSystemPrompt` 接受 `boolean | string`，支持 `false`/空串关闭或字符串覆盖；全部字段由 Cordis `'~standard'` Schema 提前校验。
+   - `extraSystemPrompt` 接受 `boolean | string`，支持 `false`/空串关闭或字符串覆盖；全部字段由 Cordis `'~standard'` Schema 提前校验。`teamDelegation` 默认关闭（空串），设为 `true` 时追加独立的 `dsh-harness-kit:team-delegation` section，详见 [内置可开关的 Team Delegation 提示词](../feature/2026-12-02-team-delegation-prompt.md)。
 3. **分层防误拦守卫（作用于 `bash`/`pwsh`/`win_bash`）**（见 [guard.js](../../../../lib/guard.js)、[shell-guard.js](../../../../lib/shell-guard.js) 与 [win-bash.js](../../../../lib/win-bash.js)）：
    - 词法扫描器 `parseStatements` 完整跳过单双引号、转义、heredoc 正文与 `#` 行注释（避免注释内撇号反转引号状态），并保留每条顶层语句的管道下游命令名列表。
    - **高确定性纯查看**（`grep`/`egrep`/`fgrep`/`rg`/`git grep`、`cat`、`head`/`tail`、`sed -n '<行>p'`、`find`、`git ls-files`、`ls`/`ls -la`、`tree`/`fd`、`nl`/`less`/`more`）在无例外命中时返回结构化 `POLICY_BLOCKED`（`effectState: 'none'`、`retry: 'after-input-change'`），在校验工作目录和 spawn 前直接拒绝；宿主 `bash`/`pwsh` 通过 `tools/pre-execute` 返回 `deny`。

@@ -5,6 +5,7 @@ import test from 'node:test'
 import {
   Config,
   DEFAULT_EXTRA_SYSTEM_PROMPT,
+  DEFAULT_TEAM_DELEGATION_PROMPT,
   apply,
   applyShellGuard,
   createWinBashDefinition,
@@ -86,6 +87,8 @@ test('Config schema validates defaults, types, unknown keys, and regexes', () =>
   assert.deepEqual(validate({}).value, {})
   assert.equal(validate({ extraSystemPrompt: false }).value.extraSystemPrompt, false)
   assert.equal(validate({ extraSystemPrompt: 'custom prompt' }).value.extraSystemPrompt, 'custom prompt')
+  assert.equal(validate({ teamDelegation: true }).value.teamDelegation, true)
+  assert.equal(validate({ teamDelegation: 'custom team prompt' }).value.teamDelegation, 'custom team prompt')
   assert.equal(
     validate({ winBash: { guard: { mode: 'note', allowPatterns: ['^npm\\s+test'] } } }).value.winBash.guard.mode,
     'note',
@@ -99,6 +102,7 @@ test('Config schema validates defaults, types, unknown keys, and regexes', () =>
   assert.match(validate({ patchShellSchemas: 'yes' }).issues[0].message, /must be a boolean/)
   assert.match(validate({ disabledTools: [''] }).issues[0].message, /non-empty preset row ids/)
   assert.match(validate({ extraSystemPrompt: 123 }).issues[0].message, /must be a boolean or string/)
+  assert.match(validate({ teamDelegation: 123 }).issues[0].message, /must be a boolean or string/)
   assert.match(validate({ winBash: { timeoutMs: '1000' } }).issues[0].message, /must be a finite number/)
   assert.match(validate({ winBash: { timeoutMs: 0 } }).issues[0].message, /at least 1/)
   assert.match(validate({ winBash: { bashpath: 'x' } }).issues[0].message, /unknown config key "winBash\.bashpath"/)
@@ -116,6 +120,7 @@ test('normalizeConfig applies out-of-the-box defaults and supports overrides', (
   assert.equal(defaults.extraSystemPrompt, DEFAULT_EXTRA_SYSTEM_PROMPT)
   assert.match(defaults.extraSystemPrompt, /## Execution Discipline/)
   assert.doesNotMatch(defaults.extraSystemPrompt, /Code minimalism|ask_user_question|NEVER/)
+  assert.equal(defaults.teamDelegation, '')
   assert.equal(defaults.winBash.enabled, true)
   assert.equal(defaults.winBash.timeoutMs, 120_000)
   assert.equal(defaults.winBash.guard.mode, 'block')
@@ -133,6 +138,11 @@ test('normalizeConfig applies out-of-the-box defaults and supports overrides', (
   assert.equal(normalizeConfig({ extraSystemPrompt: false }).extraSystemPrompt, '')
   assert.equal(normalizeConfig({ extraSystemPrompt: '   ' }).extraSystemPrompt, '')
   assert.equal(normalizeConfig({ extraSystemPrompt: '  Custom rule.  ' }).extraSystemPrompt, 'Custom rule.')
+  assert.equal(normalizeConfig({ teamDelegation: true }).teamDelegation, DEFAULT_TEAM_DELEGATION_PROMPT)
+  assert.match(normalizeConfig({ teamDelegation: true }).teamDelegation, /## Team Delegation/)
+  assert.equal(normalizeConfig({ teamDelegation: false }).teamDelegation, '')
+  assert.equal(normalizeConfig({ teamDelegation: '   ' }).teamDelegation, '')
+  assert.equal(normalizeConfig({ teamDelegation: '  Custom team rule.  ' }).teamDelegation, 'Custom team rule.')
 
   const warnings = []
   const clamped = normalizeConfig(
@@ -387,6 +397,7 @@ test('apply wires overrides, ready ordering, surface suppression, extra prompt, 
   const mock = buildMockHarnessContext()
   await onFakeWindows(() => apply(mock.ctx, {
     disabledTools: ['tool-web', 'typo-row'],
+    teamDelegation: true,
     winBash: { bashPath: BASH },
   }), true)
 
@@ -420,6 +431,13 @@ test('apply wires overrides, ready ordering, surface suppression, extra prompt, 
   assert.equal(extraSec.interpolate, false)
   assert.equal(extraSec.text, DEFAULT_EXTRA_SYSTEM_PROMPT)
 
+  const teamSec = mock.sections.find(s => s.name === 'dsh-harness-kit:team-delegation')
+  assert.ok(teamSec)
+  assert.equal(teamSec.order, 210)
+  assert.equal(teamSec.interpolate, false)
+  assert.equal(teamSec.text, DEFAULT_TEAM_DELEGATION_PROMPT)
+  assert.match(teamSec.retirement, /dsh-harness-kit:team-delegation/)
+
   const agentObj = {}
   const assembled = await mock.systemPromptService.assemble({ agent: agentObj })
   assert.deepEqual(assembled.sections.map(s => s.name), ['other:section'])
@@ -443,6 +461,7 @@ test('apply degrades gracefully when optional internal loader modules are absent
 
   assert.ok(mock.warnings.some(w => /optional module .*dsh-agent-preset unavailable/.test(w)))
   assert.equal(mock.sections.some(s => s.name === 'dsh-harness-kit:extra-system-prompt'), false)
+  assert.equal(mock.sections.some(s => s.name === 'dsh-harness-kit:team-delegation'), false)
   assert.equal(mock.registrations.length, 1)
   assert.equal(mock.registrations[0].name, 'win_bash')
 })
