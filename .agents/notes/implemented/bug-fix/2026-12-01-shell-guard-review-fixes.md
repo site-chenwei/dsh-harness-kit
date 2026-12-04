@@ -60,6 +60,7 @@ Status: implemented
 - **收益**：macOS/Linux 与 Windows 的 `bash`/`pwsh` 都有运行时拦截；守卫不再因一条 `pwd`/`echo` 降级；审查列出的路径、后缀、前缀、命令替换、`xargs`、`-h`、`${#x}`、脚本文件等绕过面都有回归用例；插件卸载后 `systemPrompt.assemble` 能恢复，定时器会清理；两代 DSH 的工具发现 API 都兼容。
 - **代价与限制**：跨平台守卫依赖 DSH 的 `tools/pre-execute` 事件；词法守卫仍无法覆盖 `eval`、shell alias、运行时拼接的命令名或编译后的程序；`script_path` 只由 `win_bash` 读取扫描，宿主 `bash` 直接执行脚本文件仍靠提示词约束。Windows `win_bash` 的真实 Git Bash spawn 与终端渲染仍需实机复验。
 - **兼容性**：顶层 `guard` 同时控制 `bash`/`pwsh`/`win_bash`，`winBash.guard` 保留兼容回退；不需要守卫的宿主可设 `mode: off`。旧包与新包不能同时安装。
+- **后续演进**：`patchShellToolSchemas` 后缀瘦身与 `DEFAULT_EXTRA_SYSTEM_PROMPT` 边界护栏由 [2026-12-04-prompt-review-refinements.md](./2026-12-04-prompt-review-refinements.md) 接续收敛。
 
 ## Verification
 

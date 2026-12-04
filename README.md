@@ -2,6 +2,8 @@
 
 将系统提示词与预设覆写（原 `dsh-default-overrides` 能力）、Shell Schema 约束，以及跨平台的 Shell 文件查看守卫（原 `dsh-win-bash` 能力）合并为一个统一 DeepSeek Harness 插件。
 
+> **使用前提**：本插件面向 DSH 完全权限模式（`danger-full-access`）设计并使用（Windows 的 `win_bash` 仅在该模式下可执行；受限沙箱模式不做兼容适配）。
+
 ## 默认行为（开箱即用）
 
 零配置安装后默认开启以下行为（均可逐项关闭或覆盖）：
@@ -9,7 +11,7 @@
 - `includeHarnessIdentity: false`：隐藏宿主身份开场白。
 - `surfaceContext: false`：停用 `harness-dev-context`，并在宿主 `system-prompt/assemble` 事件中过滤 `harness:source` 与 `app:web-surface`。
 - `patchShellSchemas: true`：当会话存在 `glob`/`grep`/`read`/`edit`/`write` 时，清理 `bash`/`pwsh`/`win_bash` 描述里的 `"ls"` 示例，并按当前 `guard.mode`（`block`/`note`）补充专用工具优先与拦截/提醒提示。
-- `extraSystemPrompt`：在 `order: 200` 注入内置 `## Execution Discipline` 提示段，只有 5 条短句（并行工具调用、专用工具优先、检索收敛、即决行动、单点验证）。
+- `extraSystemPrompt`：在 `order: 200` 注入内置 `## Execution Discipline` 提示段，只有 5 条短句（并行工具调用、专用工具优先、检索收敛、即决行动与模糊追问、单点验证与基线熔断）。
 - `teamDelegation: false`：默认关闭；设为 `true` 时在宿主 `TEAM_POLICY` 之后（`order: 610`）注册动态 section，按 `agentTeams.isEnabled(agent)` 运行时门控并区分 Lead 与 Teammate（普通非 Team 会话 0 token 开销）；传字符串时仅覆盖 Lead 提示词（Teammate 不追加额外段落）。
 - Shell 守卫：在 macOS/Linux 的宿主 `bash`、Windows 的 `pwsh` 以及 Windows 的 `win_bash` 上运行同一套词法守卫，默认 `mode: block`。
 - `winBash`（仅 Windows `danger-full-access` 会话激活）：注册 `win_bash`（冲突回退 `bash`），并在执行前运行分层守卫。

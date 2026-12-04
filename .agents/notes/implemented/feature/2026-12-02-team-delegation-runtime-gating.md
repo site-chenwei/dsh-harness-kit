@@ -41,6 +41,7 @@ Status: implemented
 
 - **收益**：profile 中常开 `teamDelegation: true` 时，非 Team 会话与未挂载 `agentTeams` 的环境保持 0 token 开销；Lead 与 Teammate 各得其所且不再与宿主 `team:policy`/`tool:subagent` 规则打架；section 在 `TEAM_POLICY` 之后顺序自然衔接。
 - **代价与限制**：每次 `systemPrompt.assemble()` 会触发一次极轻量的 `agentTeams.isEnabled(agent)` 与 `subagents.namesOf(agent)` 查询；插件升级后依赖 `dsh-agent-team` 与 `dsh-subagent` 维持现有方法签名与 `SubagentError(UNAUTHORIZED)` 语义（已设回退链）；自定义字符串目前仅面向 Lead，不支持同时传入独立的 Teammate 自定义文本。
+- **后续微调**：Lead 的 `write_scopes` 改文件限定与 Teammate 共享任务 ID/阻塞上报出口见 [2026-12-04-prompt-review-refinements.md](../bug-fix/2026-12-04-prompt-review-refinements.md)。
 
 ## Verification
 

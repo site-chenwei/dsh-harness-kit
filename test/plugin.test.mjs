@@ -120,6 +120,9 @@ test('normalizeConfig applies out-of-the-box defaults and supports overrides', (
   assert.deepEqual(defaults.disabledTools, [])
   assert.equal(defaults.extraSystemPrompt, DEFAULT_EXTRA_SYSTEM_PROMPT)
   assert.match(defaults.extraSystemPrompt, /## Execution Discipline/)
+  assert.match(defaults.extraSystemPrompt, /ambiguous, ask briefly/)
+  assert.match(defaults.extraSystemPrompt, /pre-existing baseline/)
+  assert.match(defaults.extraSystemPrompt, /not explicitly authorized/)
   assert.doesNotMatch(defaults.extraSystemPrompt, /Code minimalism|ask_user_question|NEVER/)
   assert.equal(defaults.teamDelegation, '')
   assert.equal(defaults.teamTeammatePrompt, '')
@@ -143,8 +146,11 @@ test('normalizeConfig applies out-of-the-box defaults and supports overrides', (
   assert.equal(normalizeConfig({ teamDelegation: true }).teamDelegation, DEFAULT_TEAM_DELEGATION_PROMPT)
   assert.equal(normalizeConfig({ teamDelegation: true }).teamTeammatePrompt, DEFAULT_TEAM_TEAMMATE_PROMPT)
   assert.match(normalizeConfig({ teamDelegation: true }).teamDelegation, /## Team Delegation/)
+  assert.match(DEFAULT_TEAM_DELEGATION_PROMPT, /disjoint `write_scopes` when editing files/)
   assert.match(DEFAULT_TEAM_DELEGATION_PROMPT, /end your turn instead of polling or calling `wait_agent`/)
   assert.doesNotMatch(DEFAULT_TEAM_DELEGATION_PROMPT, /action `reassign`/)
+  assert.match(DEFAULT_TEAM_TEAMMATE_PROMPT, /when given a shared task id/)
+  assert.match(DEFAULT_TEAM_TEAMMATE_PROMPT, /report blockers without marking it completed/)
   assert.equal(normalizeConfig({ teamDelegation: false }).teamDelegation, '')
   assert.equal(normalizeConfig({ teamDelegation: false }).teamTeammatePrompt, '')
   assert.equal(normalizeConfig({ teamDelegation: '   ' }).teamDelegation, '')
@@ -194,7 +200,9 @@ test('patchShellToolSchemas strips ls example and aligns guard mode wording with
   const blockedBash = blocked.find(t => t.name === 'bash')
   assert.match(blockedBash.description, /NEVER use this tool for file search/)
   assert.match(blockedBash.description, /use glob, grep, read instead/)
+  assert.match(blockedBash.description, /git operations/)
   assert.match(blockedBash.description, /blocked before execution\./)
+  assert.doesNotMatch(blockedBash.description, /compound ;\/&&|Get-Content|git state\/history/)
   assert.equal(blockedBash.parameters.properties.description.description, '"npm test" → "Run tests"')
   assert.equal(
     blocked.find(t => t.name === 'win_bash').description,
@@ -299,7 +307,9 @@ function buildMockHarnessContext(options = {}) {
   const systemPromptService = {
     assemble: originalAssemble,
     getSectionOrder: (name) => {
-      if (name === 'TOOL_BASH') return 1000
+      if (name === 'TOOL_BASH') {
+        return Object.hasOwn(options, 'toolBashOrder') ? options.toolBashOrder : 1000
+      }
       if (name === 'TEAM_POLICY') {
         return Object.hasOwn(options, 'teamPolicyOrder') ? options.teamPolicyOrder : 600
       }
@@ -989,6 +999,24 @@ test('win_bash is inactive on non-win32 or when winBash.enabled is false', async
   await onFakeWindows(() => apply(disabledMock.ctx, { winBash: { enabled: false } }), true)
   assert.equal(disabledMock.registrations.length, 0)
   assert.ok(disabledMock.infos.some(m => /disabled by configuration/.test(m)))
+})
+
+test('win_bash guidance and unavailable sections include retirement and TOOL_BASH order fallback', async () => {
+  const guidanceMock = buildMockHarnessContext({ toolBashOrder: undefined })
+  await onFakeWindows(() => apply(guidanceMock.ctx, { winBash: { bashPath: BASH } }), true)
+  const guidanceSec = guidanceMock.sections.find(s => s.name === 'dsh-harness-kit:win-bash-guidance')
+  assert.ok(guidanceSec)
+  assert.equal(guidanceSec.order, 1000)
+  assert.match(guidanceSec.text, /Prefer `win_bash` over `pwsh`/)
+  assert.match(guidanceSec.retirement, /dsh-harness-kit:win-bash-guidance/)
+
+  const unavailableMock = buildMockHarnessContext({ toolBashOrder: undefined })
+  await onFakeWindows(() => apply(unavailableMock.ctx, { winBash: { bashPath: 'C:\\missing\\bash.exe' } }), false)
+  const unavailableSec = unavailableMock.sections.find(s => s.name === 'dsh-harness-kit:win-bash-unavailable')
+  assert.ok(unavailableSec)
+  assert.equal(unavailableSec.order, 1000)
+  assert.match(unavailableSec.text, /^### `win_bash` is unavailable on this host/)
+  assert.match(unavailableSec.retirement, /dsh-harness-kit:win-bash-unavailable/)
 })
 
 test('teamDelegation gates on agentTeams.isEnabled and splits Lead vs Teammate prompts', async () => {
