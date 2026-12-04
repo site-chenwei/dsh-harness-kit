@@ -95,6 +95,7 @@ test('Config schema validates defaults, types, unknown keys, and regexes', () =>
     'note',
   )
   assert.equal(validate({ guard: { mode: 'note' } }).value.guard.mode, 'note')
+  assert.equal(validate({ winBash: { enableRunInBackground: false, promoteOnTimeout: false, disablePwsh: false } }).value.winBash.disablePwsh, false)
 
   assert.match(validate('bad').issues[0].message, /config must be an object/)
   assert.match(validate({ unknownKey: 1 }).issues[0].message, /unknown config key "unknownKey"/)
@@ -106,6 +107,9 @@ test('Config schema validates defaults, types, unknown keys, and regexes', () =>
   assert.match(validate({ teamDelegation: 123 }).issues[0].message, /must be a boolean or string/)
   assert.match(validate({ winBash: { timeoutMs: '1000' } }).issues[0].message, /must be a finite number/)
   assert.match(validate({ winBash: { timeoutMs: 0 } }).issues[0].message, /at least 1/)
+  assert.match(validate({ winBash: { enableRunInBackground: 'yes' } }).issues[0].message, /winBash\.enableRunInBackground must be a boolean/)
+  assert.match(validate({ winBash: { promoteOnTimeout: 'yes' } }).issues[0].message, /winBash\.promoteOnTimeout must be a boolean/)
+  assert.match(validate({ winBash: { disablePwsh: 0 } }).issues[0].message, /winBash\.disablePwsh must be a boolean/)
   assert.match(validate({ winBash: { bashpath: 'x' } }).issues[0].message, /unknown config key "winBash\.bashpath"/)
   assert.match(validate({ winBash: { guard: { mode: 'strict' } } }).issues[0].message, /must be one of block, note, off/)
   assert.match(validate({ guard: { mode: 'strict' } }).issues[0].message, /guard\.mode must be one of/)
@@ -128,8 +132,12 @@ test('normalizeConfig applies out-of-the-box defaults and supports overrides', (
   assert.equal(defaults.teamTeammatePrompt, '')
   assert.equal(defaults.winBash.enabled, true)
   assert.equal(defaults.winBash.timeoutMs, 120_000)
+  assert.equal(defaults.winBash.enableRunInBackground, true)
+  assert.equal(defaults.winBash.promoteOnTimeout, true)
+  assert.equal(defaults.winBash.disablePwsh, true)
   assert.equal(defaults.winBash.guard.mode, 'block')
   assert.deepEqual(defaults.winBash.guard.allowPatterns, [])
+  assert.equal(normalizeConfig({ winBash: { enableRunInBackground: false, promoteOnTimeout: true } }).winBash.promoteOnTimeout, false)
   assert.equal(defaults.guard.mode, 'block')
   assert.equal(normalizeConfig({ guard: { mode: 'note' }, winBash: { guard: { mode: 'off' } } }).guard.mode, 'note')
   const mergedGuard = normalizeConfig({
@@ -253,6 +261,8 @@ function buildMockHarnessContext(options = {}) {
   const provided = []
   const sections = []
   const registrations = []
+  const activeRegistrations = new Set()
+  const jobsInjectCallbacks = []
   const updatedEntries = []
   const warnings = []
   const infos = []
@@ -351,6 +361,8 @@ function buildMockHarnessContext(options = {}) {
       if (key === 'workingDirectory') return { ensure: async () => 'C:\\ws' }
       if (key === 'agentTeams' && Object.hasOwn(options, 'agentTeams')) return options.agentTeams
       if (key === 'subagents' && Object.hasOwn(options, 'subagents')) return options.subagents
+      if (key === 'jobs' && Object.hasOwn(options, 'jobs')) return options.jobs
+      if (key === 'shellEnv' && Object.hasOwn(options, 'shellEnv')) return options.shellEnv
       return services.get(key)
     },
     effect(factory) {
@@ -362,16 +374,20 @@ function buildMockHarnessContext(options = {}) {
       if (deps.includes('systemPrompt') && !services.has('dshHarnessKitReady')) {
         throw new Error('dshHarnessKitReady must be provided before injecting systemPrompt')
       }
-      callback({
+      const makeScopedCtx = (extra = {}) => ({
         logger: ctx.logger,
         get: ctx.get,
         on: ctx.on,
         effect: ctx.effect,
+        inject: ctx.inject,
         systemPrompt: systemPromptService,
         tools: {
           register(def) {
             registrations.push(def)
-            return () => {}
+            activeRegistrations.add(def)
+            return () => {
+              activeRegistrations.delete(def)
+            }
           },
           getAll() {
             return options.assembledTools ?? [
@@ -386,8 +402,44 @@ function buildMockHarnessContext(options = {}) {
         subprocess: {
           spawn: options.onSpawn ?? (() => handleFor({ exitCode: 0, signal: null })),
         },
+        ...extra,
       })
+      if (deps.includes('jobs')) {
+        jobsInjectCallbacks.push(callback)
+        const liveJobs = services.get('jobs') ?? options.jobs
+        if (liveJobs !== undefined) callback(makeScopedCtx({ jobs: liveJobs }))
+        return
+      }
+      callback(makeScopedCtx())
     },
+  }
+
+  function mountJobs(jobsService) {
+    services.set('jobs', jobsService)
+    for (const cb of jobsInjectCallbacks) {
+      cb({
+        logger: ctx.logger,
+        get: ctx.get,
+        on: ctx.on,
+        effect: ctx.effect,
+        inject: ctx.inject,
+        jobs: jobsService,
+        systemPrompt: systemPromptService,
+        tools: {
+          register(def) {
+            registrations.push(def)
+            activeRegistrations.add(def)
+            return () => {
+              activeRegistrations.delete(def)
+            }
+          },
+          getAll: () => options.assembledTools ?? [],
+        },
+        subprocess: {
+          spawn: options.onSpawn ?? (() => handleFor({ exitCode: 0, signal: null })),
+        },
+      })
+    }
   }
 
   function runConfigHook(callback, config) {
@@ -407,6 +459,7 @@ function buildMockHarnessContext(options = {}) {
     provided,
     sections,
     registrations,
+    activeRegistrations,
     updatedEntries,
     warnings,
     infos,
@@ -415,6 +468,7 @@ function buildMockHarnessContext(options = {}) {
     systemPromptService,
     originalAssemble,
     runConfigHook,
+    mountJobs,
   }
 }
 
@@ -1007,8 +1061,14 @@ test('win_bash guidance and unavailable sections include retirement and TOOL_BAS
   const guidanceSec = guidanceMock.sections.find(s => s.name === 'dsh-harness-kit:win-bash-guidance')
   assert.ok(guidanceSec)
   assert.equal(guidanceSec.order, 1000)
-  assert.match(guidanceSec.text, /Prefer `win_bash` over `pwsh`/)
+  assert.match(guidanceSec.text, /primary shell on Windows/)
+  assert.doesNotMatch(guidanceSec.text, /Prefer `win_bash` over `pwsh`/)
   assert.match(guidanceSec.retirement, /dsh-harness-kit:win-bash-guidance/)
+
+  const dualShellMock = buildMockHarnessContext({ toolBashOrder: undefined })
+  await onFakeWindows(() => apply(dualShellMock.ctx, { winBash: { bashPath: BASH, disablePwsh: false } }), true)
+  const dualGuidanceSec = dualShellMock.sections.find(s => s.name === 'dsh-harness-kit:win-bash-guidance')
+  assert.match(dualGuidanceSec.text, /Prefer `win_bash` over `pwsh`/)
 
   const unavailableMock = buildMockHarnessContext({ toolBashOrder: undefined })
   await onFakeWindows(() => apply(unavailableMock.ctx, { winBash: { bashPath: 'C:\\missing\\bash.exe' } }), false)
@@ -1017,6 +1077,239 @@ test('win_bash guidance and unavailable sections include retirement and TOOL_BAS
   assert.equal(unavailableSec.order, 1000)
   assert.match(unavailableSec.text, /^### `win_bash` is unavailable on this host/)
   assert.match(unavailableSec.retirement, /dsh-harness-kit:win-bash-unavailable/)
+})
+
+function createFakeJobRegistry(options = {}) {
+  let seq = 0
+  const records = new Map()
+  const removed = []
+  const killed = []
+  let startError
+
+  return {
+    records,
+    removed,
+    killed,
+    setStartError(err) {
+      startError = err
+    },
+    start(spec) {
+      if (startError !== undefined) throw startError
+      const id = `${spec.kind}-${String(++seq).padStart(4, '0')}`
+      const hooks = spec.run({ id, append() {}, updateProgress() {} })
+      const rec = {
+        id,
+        spec,
+        hooks,
+        status: 'running',
+        exitCode: undefined,
+        detail: undefined,
+        cursor: 0,
+      }
+      hooks.done.then((outcome) => {
+        rec.status = outcome.status
+        rec.exitCode = outcome.exitCode
+        rec.detail = outcome.detail
+      })
+      records.set(id, rec)
+      return id
+    },
+    async wait(id, timeoutMs, _caller, signal) {
+      const rec = records.get(id)
+      if (!rec) throw new Error(`unknown job ${id}`)
+      if (rec.status !== 'running' && rec.status !== 'stopping') {
+        return { id, status: rec.status, exitCode: rec.exitCode, detail: rec.detail, output: { total: 0, earliest: 0 } }
+      }
+      if (signal?.aborted) throw new Error('aborted')
+      await new Promise((resolve, reject) => {
+        let settled = false
+        const done = () => {
+          if (settled) return
+          settled = true
+          clearTimeout(timer)
+          signal?.removeEventListener('abort', onAbort)
+          resolve()
+        }
+        const onAbort = () => {
+          if (settled) return
+          settled = true
+          clearTimeout(timer)
+          reject(new Error('aborted'))
+        }
+        const timer = setTimeout(done, Math.min(timeoutMs, options.maxWaitMs ?? timeoutMs))
+        timer.unref?.()
+        signal?.addEventListener('abort', onAbort, { once: true })
+        rec.hooks.done.then(done, done)
+      })
+      return { id, status: rec.status, exitCode: rec.exitCode, detail: rec.detail, output: { total: 0, earliest: 0 } }
+    },
+    read(id) {
+      const rec = records.get(id)
+      if (!rec) throw new Error(`unknown job ${id}`)
+      const chunks = []
+      for (const source of rec.spec.output ?? []) {
+        const chunk = source.read(rec.cursor)
+        if (chunk.text !== '') chunks.push({ at: rec.cursor, text: chunk.text, channel: source.channel })
+      }
+      const lossy = rec.spec.output?.some(source => source.read(rec.cursor).lossy) ?? false
+      return {
+        chunks,
+        lossy,
+        job: { id, status: rec.status, output: { total: 0, earliest: 0, spillPaths: [] } },
+      }
+    },
+    kill(id, _caller, reason) {
+      const rec = records.get(id)
+      if (!rec) return 'already-finished'
+      killed.push({ id, reason })
+      rec.status = 'stopping'
+      rec.hooks.cancel(reason)
+      return 'requested'
+    },
+    remove(id) {
+      removed.push(id)
+      records.delete(id)
+    },
+  }
+}
+
+test('win_bash integrates with ctx.jobs for background runs, timeout promotion, and shellEnv', async () => {
+  const realStat = fs.statSync
+  fs.statSync = () => ({ isDirectory: () => true, isFile: () => true })
+  try {
+    const jobs = createFakeJobRegistry({ maxWaitMs: 30 })
+    const spawned = []
+    let releaseLongProcess
+    const ctx = {
+      subprocess: {
+        spawn(spec) {
+          spawned.push(spec)
+          if (spec.argv.includes('long-task')) {
+            return {
+              done: new Promise((resolve) => {
+                releaseLongProcess = () => resolve({ exitCode: 0, signal: null })
+              }),
+              collected: {
+                stdout: { readFrom: offset => ({ text: offset === 0 ? 'booting...\n' : '', nextOffset: 11, lossy: false }) },
+                stderr: { readFrom: offset => ({ text: '', nextOffset: offset, lossy: false }) },
+              },
+            }
+          }
+          return handleFor({ exitCode: 0, signal: null }, { stdout: 'fast\n', stderr: '' })
+        },
+      },
+      tools: { getAll: () => ['glob', 'grep', 'read', 'edit', 'write'].map(name => ({ name })) },
+      get(key) {
+        if (key === 'sandboxPolicy') return { resolve: () => ({ mode: 'danger-full-access' }) }
+        if (key === 'workingDirectory') return { ensure: async () => 'C:\\ws' }
+        if (key === 'jobs') return jobs
+        if (key === 'shellEnv') {
+          return { collect: () => ({ DSH_SESSION_ID: 'sess-1', PYTHONUTF8: '0' }) }
+        }
+        return undefined
+      },
+    }
+
+    const tool = createWinBashDefinition(ctx, BASH, normalizeConfig({}).winBash, 'win_bash')
+    assert.ok(tool.parameters.properties.run_in_background)
+    assert.match(tool.description, /run_in_background: true/)
+    assert.match(tool.description, /move to a background job/)
+
+    // 1. Guard blocks before jobs.start even with run_in_background: true
+    const blocked = await tool.execute({ command: 'grep -rn foo src/', run_in_background: true }, { signal: SIGNAL, agent: { id: 'a1' } })
+    assert.equal(blocked.failure.code, 'POLICY_BLOCKED')
+    assert.equal(jobs.records.size, 0)
+
+    // 2. Background run returns jobId, uses shellEnv + fixed PYTHONUTF8, and generic card
+    const bg = await tool.execute(
+      { command: 'long-task', description: 'Run server', run_in_background: true },
+      { signal: SIGNAL, agent: { id: 'a1' }, callId: 'c1', rootCallId: 'c1' },
+    )
+    assert.equal(bg.kind, 'background')
+    assert.equal(bg.status, 'running')
+    assert.match(bg.jobId, /^bash-/)
+    assert.equal(renderResult(bg), `started background job ${bg.jobId}`)
+    assert.equal(tool.presentCall({ command: 'long-task', description: 'Run server', run_in_background: true }).card, 'generic')
+    assert.equal(tool.output.presentationMeta({ run_in_background: true }, bg).job.jobId, bg.jobId)
+    assert.equal(tool.presentResult({ run_in_background: true }, { value: bg, content: [{ type: 'text', text: renderResult(bg) }] }).card, 'generic')
+    assert.equal(spawned[0].env.DSH_SESSION_ID, 'sess-1')
+    assert.equal(spawned[0].env.PYTHONUTF8, '1')
+    releaseLongProcess?.()
+
+    // 3. Foreground timeout promotes to background without aborting subprocess
+    const promoted = await tool.execute(
+      { command: 'long-task', timeoutMs: 20 },
+      { signal: SIGNAL, agent: { id: 'a1' } },
+    )
+    assert.equal(promoted.kind, 'promoted')
+    assert.equal(promoted.status, 'running')
+    assert.equal(promoted.output, 'booting...\n')
+    assert.match(renderResult(promoted), /booting\.\.\.\n\[still running after 20ms; moved to background job bash-/)
+    assert.equal(spawned.at(-1).signal.aborted, false)
+    releaseLongProcess?.()
+
+    // 4. Fast foreground command settles and cleans up transient job record
+    const fast = await tool.execute({ command: 'npm test', timeoutMs: 500 }, { signal: SIGNAL, agent: { id: 'a1' } })
+    assert.equal(fast.status, 'completed')
+    assert.equal(fast.exitCode, 0)
+    assert.equal(fast.stdout.text, 'fast\n')
+    assert.ok(jobs.removed.length >= 1)
+
+    // 5. JOB_LIMIT_REACHED refuses background launch and falls back cleanly on foreground
+    const limitErr = Object.assign(new Error('background job limit reached'), { code: 'JOB_LIMIT_REACHED' })
+    jobs.setStartError(limitErr)
+    const bgRejected = await tool.execute({ command: 'npm test', run_in_background: true }, { signal: SIGNAL, agent: { id: 'a1' } })
+    assert.equal(bgRejected.failure.code, 'EXECUTOR_UNAVAILABLE')
+    const fgFallback = await tool.execute({ command: 'npm test', timeoutMs: 500 }, { signal: SIGNAL, agent: { id: 'a1' } })
+    assert.equal(fgFallback.status, 'completed')
+  } finally {
+    fs.statSync = realStat
+  }
+})
+
+test('apply disables tool-pwsh on Windows when Bash is available and mounts jobs dynamically', async () => {
+  const updates = []
+  const withBashMock = buildMockHarnessContext({
+    entries: [
+      { options: { id: 'harness-dev-context', disabled: false }, async update(patch) { updates.push({ id: 'harness-dev-context', patch }) } },
+      { options: { id: 'tool-pwsh', disabled: false }, async update(patch) { updates.push({ id: 'tool-pwsh', patch }) } },
+    ],
+  })
+  await onFakeWindows(() => apply(withBashMock.ctx, { winBash: { bashPath: BASH } }), true)
+
+  assert.deepEqual(updates, [
+    { id: 'harness-dev-context', patch: { disabled: true } },
+    { id: 'tool-pwsh', patch: { disabled: true } },
+  ])
+  const standardWithPwsh = withBashMock.runConfigHook(withBashMock.FakeAgentPreset, {
+    id: 'standard',
+    plugins: [{ id: 'tool-pwsh' }, { id: 'persona' }],
+  })
+  assert.equal(standardWithPwsh.plugins.find(p => p.id === 'tool-pwsh').disabled, true)
+  assert.equal(standardWithPwsh.plugins.find(p => p.id === 'persona').disabled, undefined)
+
+  // Standard preset without tool-pwsh does not emit unknown-row warning
+  withBashMock.runConfigHook(withBashMock.FakeAgentPreset, { id: 'standard', plugins: [{ id: 'persona' }] })
+  assert.equal(withBashMock.warnings.some(w => /tool-pwsh/.test(w)), false)
+
+  // Before jobs mounts, win_bash is foreground-only; after jobs mounts dynamically, schema upgrades
+  assert.equal([...withBashMock.activeRegistrations][0].parameters.properties.run_in_background, undefined)
+  withBashMock.mountJobs(createFakeJobRegistry())
+  assert.equal(withBashMock.activeRegistrations.size, 1)
+  assert.ok([...withBashMock.activeRegistrations][0].parameters.properties.run_in_background)
+
+  // When Bash is unavailable on host, tool-pwsh remains active
+  const missingUpdates = []
+  const noBashMock = buildMockHarnessContext({
+    entries: [{ options: { id: 'tool-pwsh', disabled: false }, async update(patch) { missingUpdates.push(patch) } }],
+  })
+  await onFakeWindows(() => apply(noBashMock.ctx, { winBash: { bashPath: 'C:\\missing\\bash.exe' } }), false)
+  assert.equal(missingUpdates.length, 0)
+  const keptPreset = noBashMock.runConfigHook(noBashMock.FakeAgentPreset, {
+    id: 'standard',
+    plugins: [{ id: 'tool-pwsh' }],
+  })
+  assert.equal(keptPreset.plugins[0].disabled, undefined)
 })
 
 test('teamDelegation gates on agentTeams.isEnabled and splits Lead vs Teammate prompts', async () => {

@@ -14,7 +14,7 @@
 - `extraSystemPrompt`：在 `order: 200` 注入内置 `## Execution Discipline` 提示段，只有 5 条短句（并行工具调用、专用工具优先、检索收敛、即决行动与模糊追问、单点验证与基线熔断）。
 - `teamDelegation: false`：默认关闭；设为 `true` 时在宿主 `TEAM_POLICY` 之后（`order: 610`）注册动态 section，按 `agentTeams.isEnabled(agent)` 运行时门控并区分 Lead 与 Teammate（普通非 Team 会话 0 token 开销）；传字符串时仅覆盖 Lead 提示词（Teammate 不追加额外段落）。
 - Shell 守卫：在 macOS/Linux 的宿主 `bash`、Windows 的 `pwsh` 以及 Windows 的 `win_bash` 上运行同一套词法守卫，默认 `mode: block`。
-- `winBash`（仅 Windows `danger-full-access` 会话激活）：注册 `win_bash`（冲突回退 `bash`），并在执行前运行分层守卫。
+- `winBash`（仅 Windows `danger-full-access` 会话激活）：注册 `win_bash`（冲突回退 `bash`），执行前运行分层守卫，并自动接入宿主 `ctx.jobs`（支持 `run_in_background: true` 与超时自动转后台 `promoteOnTimeout`，复用 `job_output`/`job_list`/`job_kill`）与 `ctx.shellEnv`（注入 `DSH_*`）。只要配置了有效 `bashPath` 或探测到可用 Git Bash，默认自动停用宿主与预设中的 `tool-pwsh`（无可用 Bash 时保留 `pwsh` 兜底）。
 
 ## 安装
 
@@ -51,6 +51,9 @@ dsh plugin --profile desktop add link:/path/to/dsh-harness-kit
       bashPath: ''
       timeoutMs: 120000
       extraGuidance: ''
+      enableRunInBackground: true
+      promoteOnTimeout: true
+      disablePwsh: true
 ```
 
 | 配置项 | 类型 / 可选值 | 默认 | 说明 |
@@ -67,9 +70,12 @@ dsh plugin --profile desktop add link:/path/to/dsh-harness-kit
 | `winBash.bashPath` | `string` | 自动探测 | 显式指定 Git Bash 路径（拒绝 WSL 启动桩） |
 | `winBash.timeoutMs` | `number` | `120000` | 默认超时毫秒，上限 `600000`，必须 `>= 1` |
 | `winBash.extraGuidance` | `string` | `''` | 追加到 `win_bash` 提示段的额外说明 |
+| `winBash.enableRunInBackground` | `boolean` | `true` | 宿主挂载 `ctx.jobs` 时是否开放 `run_in_background` |
+| `winBash.promoteOnTimeout` | `boolean` | `true` | 前台调用超时后是否自动转为后台作业而非直接杀树（依赖 `enableRunInBackground` 与 `ctx.jobs`） |
+| `winBash.disablePwsh` | `boolean` | `true` | Windows 上存在可用 Bash 时，是否自动停用宿主与预设中的 `tool-pwsh`（无可用 Bash 时自动保留 `pwsh`） |
 | `winBash.guard` | `{ mode, allowPatterns }` | — | 兼容旧配置的别名；顶层 `guard` 优先 |
 
-`guard` 是跨平台配置；`winBash.guard` 仅作为旧配置兼容回退。`winBash.enabled`/`bashPath`/`timeoutMs` 仍只影响 `win_bash`。
+`guard` 是跨平台配置；`winBash.guard` 仅作为旧配置兼容回退。`winBash.*` 仍只影响 Windows 侧 `win_bash` 与 `tool-pwsh` 自动替代。
 
 `teamDelegation` 与 `extraSystemPrompt` 是两个独立 section：前者只在 `agentTeams.isEnabled(agent)` 为真时才动态渲染，Lead 获得委派决策与验收规范，Teammate 仅获得精简边界约束；非 Team 会话与未挂载 `agentTeams` 的环境返回空串（0 token 成本），因此可在 profile 中放心设置 `teamDelegation: true`。
 
@@ -92,12 +98,12 @@ dsh plugin --profile desktop add link:/path/to/dsh-harness-kit
 
 ## Windows 实机验证清单
 
-1. 全权限会话运行 `win_bash`：`command: 'uname -s; pwd'` 返回 MSYS 环境与工作区目录。
-2. 守卫硬拦：`command: 'grep -rn foo src/'` 返回 `[POLICY_BLOCKED; effects: none; retry: after-input-change]` 且不启动子进程。
-3. `script_path` 硬拦：脚本内容含 `grep -rn foo src/` 时同样返回 `POLICY_BLOCKED`，消息带脚本路径。
-4. 防误拦放行：`git log | grep fix`、`cat schema.sql | sqlite3 app.db` 正常执行。
-5. 混合命令降级：`npm run build && ls dist` 正常执行并在末尾附 `[note: avoid "ls" in win_bash ...]`。
-6. 受限沙箱调用返回 `EXECUTOR_UNAVAILABLE`。
+1. 全权限会话运行 `win_bash`：`command: 'uname -s; pwd'` 返回 MSYS 环境与工作区目录，且默认仅暴露 `win_bash`（`pwsh` 已自动停用；无可用 Git Bash 时自动回退保留 `pwsh`）。
+2. 后台常驻与超时转后台：`run_in_background: true` 启动常驻进程后立即返回 `jobId`，可通过 `job_output` / `job_kill` 查日志与停止；长耗时前台命令超过 `timeoutMs` 自动转入后台并携带当前输出。
+3. 守卫硬拦：`command: 'grep -rn foo src/'`（无论前后台）返回 `[POLICY_BLOCKED; effects: none; retry: after-input-change]` 且不启动子进程。
+4. `script_path` 硬拦：脚本内容含 `grep -rn foo src/` 时同样返回 `POLICY_BLOCKED`，消息带脚本路径。
+5. 防误拦放行：`git log | grep fix`、`cat schema.sql | sqlite3 app.db` 正常执行。
+6. 混合命令降级：`npm run build && ls dist` 正常执行并在末尾附 `[note: avoid "ls" in win_bash ...]`。
 
 ## macOS/Linux 实机验证清单
 

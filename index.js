@@ -63,11 +63,20 @@ export {
 export async function apply(ctx, rawConfig = {}) {
   assertNoLegacyPlugins(ctx)
   const settings = normalizeConfig(rawConfig, ctx.logger)
-  await applyOverrides(ctx, settings)
+  const resolvedBash = process.platform === 'win32' && settings.winBash.enabled
+    ? resolveBash(settings.winBash)
+    : undefined
+  const shouldDisablePwsh = Boolean(
+    process.platform === 'win32'
+    && settings.winBash.enabled
+    && settings.winBash.disablePwsh
+    && resolvedBash?.file !== undefined,
+  )
+  await applyOverrides(ctx, settings, { disablePwsh: shouldDisablePwsh })
   ctx.inject(['tools'], (toolCtx) => {
     applyShellGuard(toolCtx, settings.guard)
   })
   ctx.inject(['tools', 'subprocess', 'systemPrompt'], (winCtx) => {
-    applyWinBash(winCtx, settings.winBash)
+    applyWinBash(winCtx, settings.winBash, resolvedBash)
   })
 }

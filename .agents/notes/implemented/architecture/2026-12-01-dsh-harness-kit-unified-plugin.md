@@ -42,6 +42,7 @@ Status: implemented
 
 - **收益**：消除跨包字符串契约与三处重复提示词；零配置即可获得完整纪律约束与防误拦硬守卫；两份既有源码仓库保持独立不受影响。
 - **代价与限制**：插件开始依赖 `@deepseek-ai/dsh-agent-preset` 等内部包（尽管做了容错降级）；词法守卫仍基于静态表层语法，无法覆盖 `eval`、shell alias 或运行时拼接的命令名；真实 Windows + DSH 会话渲染与 spawn 路径仍需实机复验。
+- **后续演进**：`win_bash` 接入宿主 `ctx.jobs`/`ctx.shellEnv` 及在可用 Bash 就绪时默认停用 `tool-pwsh` 的方案见 [2026-12-04-win-bash-jobs-and-pwsh-replacement.md](../feature/2026-12-04-win-bash-jobs-and-pwsh-replacement.md)。
 
 ## Verification
 
