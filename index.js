@@ -11,12 +11,25 @@
  */
 
 import {
+  CONTEXT_HYGIENE_MODES,
   Config,
   DEFAULT_EXTRA_SYSTEM_PROMPT,
   DEFAULT_TEAM_DELEGATION_PROMPT,
   DEFAULT_TEAM_TEAMMATE_PROMPT,
   normalizeConfig,
 } from './lib/config.js'
+import {
+  applyContextGuard,
+  createContextHygieneAuditTool,
+} from './lib/context-guard.js'
+import {
+  CONTEXT_HYGIENE_SKILL_NAME,
+  auditSkills,
+  checkContextHealth,
+  diffContextHealth,
+  readSkillStats,
+  recordSkillHit,
+} from './lib/context-hygiene.js'
 import {
   evaluateCommandGuard,
   parseStatements,
@@ -42,6 +55,8 @@ export const name = 'dsh-harness-kit'
 export const inject = ['loader', 'agentPresets']
 
 export {
+  CONTEXT_HYGIENE_MODES,
+  CONTEXT_HYGIENE_SKILL_NAME,
   Config,
   DEFAULT_EXTRA_SYSTEM_PROMPT,
   DEFAULT_TEAM_DELEGATION_PROMPT,
@@ -49,6 +64,13 @@ export {
   normalizeConfig,
   patchShellToolSchemas,
   applyShellGuard,
+  applyContextGuard,
+  createContextHygieneAuditTool,
+  checkContextHealth,
+  diffContextHealth,
+  auditSkills,
+  readSkillStats,
+  recordSkillHit,
   parseStatements,
   evaluateCommandGuard,
   createWinBashDefinition,
@@ -75,6 +97,7 @@ export async function apply(ctx, rawConfig = {}) {
   await applyOverrides(ctx, settings, { disablePwsh: shouldDisablePwsh })
   ctx.inject(['tools'], (toolCtx) => {
     applyShellGuard(toolCtx, settings.guard)
+    applyContextGuard(toolCtx, settings.contextHygiene)
   })
   ctx.inject(['tools', 'subprocess', 'systemPrompt'], (winCtx) => {
     applyWinBash(winCtx, settings.winBash, resolvedBash)
