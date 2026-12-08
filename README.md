@@ -11,9 +11,9 @@
 - `includeHarnessIdentity: false`：隐藏宿主身份开场白。
 - `surfaceContext: false`：停用 `harness-dev-context`，并在宿主 `system-prompt/assemble` 事件中过滤 `harness:source` 与 `app:web-surface`。
 - `patchShellSchemas: true`：当会话存在 `glob`/`grep`/`read`/`edit`/`write` 时，清理 `bash`/`pwsh`/`win_bash` 描述里的 `"ls"` 示例，并按当前 `guard.mode`（`block`/`note`）补充专用工具优先与拦截/提醒提示。
-- `extraSystemPrompt`：在 `order: 200` 注入内置 `## Execution Discipline` 提示段，共 6 条短句（并行工具调用、专用工具优先、检索收敛、即决行动与模糊追问、单点验证与基线熔断、结构/架构变更时同步维护 `AGENTS.md` 与项目 Skill）。
+- `extraSystemPrompt`：在 `order: 200` 注入内置 `## Execution Discipline` 提示段，只有 5 条短句（并行工具调用、专用工具优先、检索收敛、即决行动与模糊追问、单点验证与基线熔断）。
 - `teamDelegation: false`：默认关闭；设为 `true` 时在宿主 `TEAM_POLICY` 之后（`order: 610`）注册动态 section，按 `agentTeams.isEnabled(agent)` 运行时门控并区分 Lead 与 Teammate（普通非 Team 会话 0 token 开销）；传字符串时仅覆盖 Lead 提示词（Teammate 不追加额外段落）。
-- `contextHygiene`：默认 `mode: 'steer'`、`skillTelemetry: true`、`exposeAuditTool: true`、`registerSkill: true`（改写 `AGENTS.md`/`README.md` 后经 `tools/post-execute` `additionalContexts` 即时提醒体积上限与死路径/死链接，并在 `agent/turn-stopping` 按会话基线差分单轮最多拉回 1 次；默认被动记录 Skill 命中台账并注册只读 `context_hygiene_audit` 诊断工具，同时内置仅用户 `/context-hygiene` 显式触发的瘦身审计 Skill，后者 `modelInvocable: false` 不占 `<available_skills>` 预算；均可通过配置项按需关闭）。
+- `contextHygiene`：默认 `mode: 'steer'`、`skillTelemetry: true`、`exposeAuditTool: true`、`registerSkill: true`（`mode: 'steer'` 时在 `order: 210` 独立注入 `## Context Hygiene` 系统提示段，引导仅在结构或工作流变更时精简同步 `AGENTS.md` 与项目 Skill，并在改写 `AGENTS.md`/`README.md` 后经 `tools/post-execute` `additionalContexts` 即时提醒体积上限与死路径/死链接，以及在 `agent/turn-stopping` 按会话基线差分单轮最多拉回 1 次；`mode: 'off'` 时不注入该提示段并关闭体检钩子；默认被动记录 Skill 命中台账并注册只读 `context_hygiene_audit` 诊断工具，同时内置仅用户 `/context-hygiene` 显式触发的瘦身审计 Skill，后者 `modelInvocable: false` 不占 `<available_skills>` 预算；均可通过配置项按需关闭）。
 - Shell 守卫：在 macOS/Linux 的宿主 `bash`、Windows 的 `pwsh` 以及 Windows 的 `win_bash` 上运行同一套词法守卫，默认 `mode: block`。
 - `winBash`（仅 Windows `danger-full-access` 会话激活）：注册 `win_bash`（冲突回退 `bash`），执行前运行分层守卫，并自动接入宿主 `ctx.jobs`（支持 `run_in_background: true` 与超时自动转后台 `promoteOnTimeout`，复用 `job_output`/`job_list`/`job_kill`）与 `ctx.shellEnv`（注入 `DSH_*`）。只要配置了有效 `bashPath` 或探测到可用 Git Bash，默认自动停用宿主与预设中的 `tool-pwsh`（无可用 Bash 时保留 `pwsh` 兜底）。
 
@@ -76,7 +76,7 @@ dsh plugin --profile desktop add link:/path/to/dsh-harness-kit
 | `teamDelegation` | `boolean \| string` | `false` | `true` 启用内置 Lead/Teammate 模板（随 `agentTeams.isEnabled` 动态生效）；字符串仅覆盖 Lead 模板；`false`/空串关闭 |
 | `guard.mode` | `'block' \| 'note' \| 'off'` | `'block'` | 跨平台守卫：对 `bash`/`pwsh` 与 `win_bash` 统一生效 |
 | `guard.allowPatterns` | `string[]` | `[]` | 放行特殊命令的正则白名单 |
-| `contextHygiene.mode` | `'steer' \| 'off'` | `'steer'` | `steer` 在编辑 `docFiles` 时即时提醒并启用 `agent/turn-stopping` 基线差分单轮拉回；`off` 关闭钩子 |
+| `contextHygiene.mode` | `'steer' \| 'off'` | `'steer'` | `steer` 注入 `## Context Hygiene` 提示段并在编辑 `docFiles` 时即时提醒及启用 `agent/turn-stopping` 基线差分单轮拉回；`off` 不注入提示段并关闭钩子 |
 | `contextHygiene.maxBytes` / `maxLines` | `number` | `12800` / `180` | 仅约束根 `AGENTS.md` 体积与行数（`README.md` 仅查死链/死路径） |
 | `contextHygiene.docFiles` | `string[]` | `['AGENTS.md', 'README.md']` | 参与上下文健康检查的文档列表 |
 | `contextHygiene.skillTelemetry` | `boolean` | `true` | 被动统计 `skill` 工具与 `/<name>` 命中率至 `~/.dsh/context-hygiene-stats.json` |

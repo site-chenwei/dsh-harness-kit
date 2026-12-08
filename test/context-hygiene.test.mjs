@@ -9,6 +9,7 @@ import {
   CONTEXT_HYGIENE_MODES,
   CONTEXT_HYGIENE_SKILL_NAME,
   Config,
+  DEFAULT_CONTEXT_HYGIENE_PROMPT,
   apply,
   applyContextGuard,
   auditSkills,
@@ -539,58 +540,83 @@ test('skill telemetry records privacy-safe hits from both channels and auditSkil
 }))
 
 test('apply wires contextHygiene safely alongside existing plugin capabilities', async () => {
-  const registeredSkills = []
-  const registeredTools = []
-  const events = new Map()
-  const mockCtx = {
-    logger: { info: () => {}, warn: () => {} },
-    loader: {
-      entries: () => [],
-      async import() { return undefined },
-    },
-    on(event, handler) {
-      if (!events.has(event)) events.set(event, [])
-      events.get(event).push(handler)
-      return () => {}
-    },
-    provide() {},
-    get() { return undefined },
-    effect(factory) { factory() },
-    inject(deps, cb) {
-      if (deps.includes('skills')) {
+  async function runApply(config) {
+    const registeredSkills = []
+    const registeredTools = []
+    const sections = []
+    const events = new Map()
+    const mockCtx = {
+      logger: { info: () => {}, warn: () => {} },
+      loader: {
+        entries: () => [],
+        async import() { return undefined },
+      },
+      on(event, handler) {
+        if (!events.has(event)) events.set(event, [])
+        events.get(event).push(handler)
+        return () => {}
+      },
+      provide() {},
+      get() { return undefined },
+      effect(factory) { factory() },
+      inject(deps, cb) {
+        if (deps.includes('skills')) {
+          cb({
+            logger: mockCtx.logger,
+            get: mockCtx.get,
+            effect: mockCtx.effect,
+            skills: {
+              register(skill) {
+                registeredSkills.push(skill)
+                return () => {}
+              },
+            },
+          })
+          return
+        }
         cb({
-          logger: mockCtx.logger,
-          get: mockCtx.get,
-          effect: mockCtx.effect,
-          skills: {
-            register(skill) {
-              registeredSkills.push(skill)
+          ...mockCtx,
+          systemPrompt: {
+            section: sec => sections.push(sec),
+            getSectionOrder: () => 600,
+            assemble: async () => ({ tools: [] }),
+          },
+          tools: {
+            register: (def) => {
+              registeredTools.push(def)
               return () => {}
             },
+            getAll: () => [],
           },
+          subprocess: { spawn: () => ({}) },
         })
-        return
-      }
-      cb({
-        ...mockCtx,
-        systemPrompt: { section() {}, getSectionOrder: () => 600, assemble: async () => ({ tools: [] }) },
-        tools: {
-          register: (def) => {
-            registeredTools.push(def)
-            return () => {}
-          },
-          getAll: () => [],
-        },
-        subprocess: { spawn: () => ({}) },
-      })
-    },
+      },
+    }
+
+    await apply(mockCtx, config)
+    return { registeredSkills, registeredTools, sections, events }
   }
 
-  await apply(mockCtx, { winBash: { enabled: false } })
-  assert.equal(registeredSkills.length, 1)
-  assert.equal(registeredSkills[0].name, 'context-hygiene')
-  assert.equal(registeredTools.some(t => t.name === 'context_hygiene_audit'), true)
-  assert.ok(events.has('tools/post-execute'))
-  assert.ok(events.has('agent/turn-stopping'))
-  assert.ok(events.has('session/event'))
+  const defaultRes = await runApply({ winBash: { enabled: false } })
+  assert.equal(defaultRes.registeredSkills.length, 1)
+  assert.equal(defaultRes.registeredSkills[0].name, 'context-hygiene')
+  assert.equal(defaultRes.registeredTools.some(t => t.name === 'context_hygiene_audit'), true)
+  const chSec = defaultRes.sections.find(s => s.name === 'dsh-harness-kit:context-hygiene')
+  assert.ok(chSec)
+  assert.equal(chSec.order, 210)
+  assert.equal(chSec.text, DEFAULT_CONTEXT_HYGIENE_PROMPT)
+  assert.equal(defaultRes.sections.some(s => s.name === 'dsh-harness-kit:extra-system-prompt'), true)
+  assert.ok(defaultRes.events.has('tools/post-execute'))
+  assert.ok(defaultRes.events.has('agent/turn-stopping'))
+  assert.ok(defaultRes.events.has('session/event'))
+
+  const offRes = await runApply({ winBash: { enabled: false }, contextHygiene: { mode: 'off' } })
+  assert.equal(offRes.sections.some(s => s.name === 'dsh-harness-kit:context-hygiene'), false)
+  assert.equal(offRes.sections.some(s => s.name === 'dsh-harness-kit:extra-system-prompt'), true)
+
+  const noExtraRes = await runApply({ winBash: { enabled: false }, extraSystemPrompt: false })
+  assert.equal(noExtraRes.sections.some(s => s.name === 'dsh-harness-kit:extra-system-prompt'), false)
+  const noExtraChSec = noExtraRes.sections.find(s => s.name === 'dsh-harness-kit:context-hygiene')
+  assert.ok(noExtraChSec)
+  assert.equal(noExtraChSec.text, DEFAULT_CONTEXT_HYGIENE_PROMPT)
 })

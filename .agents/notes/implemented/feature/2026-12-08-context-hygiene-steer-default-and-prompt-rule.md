@@ -13,8 +13,9 @@ Status: implemented
 
 围绕“精简提示词引导语义维护 + 静态 Hook 兜底防死链防膨胀”的组合，更新以下三处实现与文档：
 
-1. **在内置系统提示词补齐窄触发维护规则（[config.js](../../../../lib/config.js)）**：
-   - 在 `DEFAULT_EXTRA_SYSTEM_PROMPT` 的 `## Execution Discipline` 段末新增第 6 条短句，限定仅当代码改动影响仓库布局、架构不变量、验证命令或 `AGENTS.md` / 项目 Skill 已记录的工作流时，精简更新受影响条目；常规局部修复不得顺手修改文档或 Skill，避免无谓膨胀。
+1. **将窄触发维护规则拆为受 `contextHygiene.mode` 门控的独立系统提示段（[config.js](../../../../lib/config.js)、[overrides.js](../../../../lib/overrides.js)）**：
+   - 保持 `DEFAULT_EXTRA_SYSTEM_PROMPT`（`## Execution Discipline`）为既有 5 条短句不变，另导出 `DEFAULT_CONTEXT_HYGIENE_PROMPT`（`## Context Hygiene`），限定仅当代码改动影响仓库布局、架构不变量、验证命令或 `AGENTS.md` / 项目 Skill 已记录的工作流时，精简更新受影响条目；常规局部修复不得顺手修改文档或 Skill。
+   - 在 `overrides.js` 中将该段注册为独立的 `dsh-harness-kit:context-hygiene` section（`order: 210`），仅当 `settings.contextHygiene.mode === 'steer'` 时注入（与 `extraSystemPrompt` 解耦，`mode: 'off'` 时完全不注入）。
 2. **移除 `contextHygiene` 的 `note` 模式并将 `steer` 设为唯一开启默认（[config.js](../../../../lib/config.js)、[context-guard.js](../../../../lib/context-guard.js)、[README.md](../../../../README.md)）**：
    - `CONTEXT_HYGIENE_MODES` 收窄为 `['steer', 'off']`，`normalizeConfig` 默认 `contextHygiene.mode` 为 `'steer'`；Schema 校验直接拒绝 `'note'`，不保留旧配置值兼容回退（Shell 守卫 `GUARD_MODES` 的 `'note'` 保持不变）。
    - `applyContextGuard` 将 `tools/post-execute` 即时提醒条件收口为 `settings.mode === 'steer'`，在 `steer` 模式下同时保持 `tools/post-execute` 即时 `additionalContexts` 提示与 `agent/turn-stopping` 基线差分单轮拉回；`mode: 'off'` 关闭全部体检 Hook。
@@ -36,11 +37,11 @@ Status: implemented
 ## Consequences
 
 - **收益**：
-  - 闭环覆盖语义维护（第 6 条提示词规则覆盖 `AGENTS.md` 与项目 Skill）与结构护栏（`steer` 模式在回合末拦截新增死链与体积膨胀）；
+  - 闭环覆盖语义维护（`## Context Hygiene` 提示段覆盖 `AGENTS.md` 与项目 Skill）与结构护栏（`steer` 模式在回合末拦截新增死链与体积膨胀），且提示段随 `contextHygiene.mode` 开关同步启停、不与 `extraSystemPrompt` 强绑定；
   - `contextHygiene.mode` 收敛为 `steer` / `off` 两态且开箱即用默认开启 `steer`，降低理解与配置复杂度；
   - Skill 命中台账与只读审计工具开箱即用，无需额外修改 profile 配置即可积累命中率并随时自检僵尸 Skill。
 - **代价与限制**：
-  - `DEFAULT_EXTRA_SYSTEM_PROMPT` 新增 1 条短句（约 35 tokens 的常驻开销），仍可通过 `extraSystemPrompt: false` 关闭；
+  - `contextHygiene.mode === 'steer'` 时新增独立 `## Context Hygiene` 提示段（约 35 tokens 的常驻开销）；设为 `contextHygiene.mode: 'off'` 时该提示段完全不注入（且不受 `extraSystemPrompt` 开关影响）；
   - 默认启用 `exposeAuditTool: true` 会让 `context_hygiene_audit` 工具 schema 常驻会话工具列表并消耗少量常驻 token，默认启用 `skillTelemetry: true` 会在命中 Skill 时被动写入 `~/.dsh/context-hygiene-stats.json`（均可通过显式设为 `false` 关闭）；
   - 属于对 `contextHygiene.mode: 'note'` 的破坏性配置收窄：若已有 profile 显式配置了 `mode: note`，需改为 `steer`、移除该行或改为 `off`；
   - 默认启用 `steer` 后，包含 `bash`/`pwsh`/`win_bash` 等变更白名单工具调用的轮次在回合末会执行一次 `git status --porcelain` 快速剪枝检查（仅在工作区存在新增/删除/重命名或文档/脚本变更时继续扫描文档）。
@@ -48,10 +49,10 @@ Status: implemented
 ## Verification
 
 - `npm run check`：全仓 JS/MJS 语法检查通过。
-- `node --test test/context-hygiene.test.mjs test/plugin.test.mjs`：37/37 用例通过（覆盖 `DEFAULT_EXTRA_SYSTEM_PROMPT` 新规则、`CONTEXT_HYGIENE_MODES` 收窄为 `['steer', 'off']`、`note` 校验拒绝、默认 `steer` + `skillTelemetry: true` + `exposeAuditTool: true` 接线与 `off` 全不注册）。
+- `node --test test/context-hygiene.test.mjs test/plugin.test.mjs`：37/37 用例通过（覆盖 `DEFAULT_CONTEXT_HYGIENE_PROMPT` 独立 section 与 `contextHygiene.mode` 门控、`DEFAULT_EXTRA_SYSTEM_PROMPT` 维持 5 条、`CONTEXT_HYGIENE_MODES` 收窄为 `['steer', 'off']`、`note` 校验拒绝、默认 `steer` + `skillTelemetry: true` + `exposeAuditTool: true` 接线与 `off` 全不注入/不注册）。
 - 运行 `write-notes-like-deepseek` 校验脚本（`verify-agent-note-tree.ts`、`verify-agent-note-format.ts`、`verify-archived-agent-notes.ts`）通过。
 
 ## Related notes
 
 - [为 dsh-harness-kit 引入上下文保鲜门禁与 Skill 审计子系统（context-hygiene）](./2026-12-07-context-hygiene-and-skill-audit.md)：本笔记部分取代其中默认 `mode: 'note'`、保留 `note` 模式及 `0` 常驻提示词规则的设定。
-- [收敛内置提示词边界并清理 Shell Schema 误伤与重复](../bug-fix/2026-12-04-prompt-review-refinements.md)：接续扩充 `Execution Discipline` 至 6 条短句。
+- [收敛内置提示词边界并清理 Shell Schema 误伤与重复](../bug-fix/2026-12-04-prompt-review-refinements.md)：保持其确立的 5 条 `Execution Discipline` 正交不变，将上下文维护规则拆入独立 `dsh-harness-kit:context-hygiene` section。

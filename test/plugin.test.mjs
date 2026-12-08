@@ -4,6 +4,7 @@ import test from 'node:test'
 
 import {
   Config,
+  DEFAULT_CONTEXT_HYGIENE_PROMPT,
   DEFAULT_EXTRA_SYSTEM_PROMPT,
   DEFAULT_TEAM_DELEGATION_PROMPT,
   DEFAULT_TEAM_TEAMMATE_PROMPT,
@@ -127,9 +128,11 @@ test('normalizeConfig applies out-of-the-box defaults and supports overrides', (
   assert.match(defaults.extraSystemPrompt, /ambiguous, ask briefly/)
   assert.match(defaults.extraSystemPrompt, /pre-existing baseline/)
   assert.match(defaults.extraSystemPrompt, /not explicitly authorized/)
-  assert.match(defaults.extraSystemPrompt, /`AGENTS\.md` or project skills/)
-  assert.match(defaults.extraSystemPrompt, /skip doc\/skill edits for routine local fixes/)
+  assert.doesNotMatch(defaults.extraSystemPrompt, /AGENTS\.md/)
   assert.doesNotMatch(defaults.extraSystemPrompt, /Code minimalism|ask_user_question|NEVER/)
+  assert.match(DEFAULT_CONTEXT_HYGIENE_PROMPT, /## Context Hygiene/)
+  assert.match(DEFAULT_CONTEXT_HYGIENE_PROMPT, /`AGENTS\.md` or project skills/)
+  assert.match(DEFAULT_CONTEXT_HYGIENE_PROMPT, /skip doc\/skill edits for routine local fixes/)
   assert.equal(defaults.teamDelegation, '')
   assert.equal(defaults.teamTeammatePrompt, '')
   assert.equal(defaults.winBash.enabled, true)
@@ -511,6 +514,13 @@ test('apply wires overrides, ready ordering, surface suppression, extra prompt, 
   assert.equal(extraSec.order, 200)
   assert.equal(extraSec.interpolate, false)
   assert.equal(extraSec.text, DEFAULT_EXTRA_SYSTEM_PROMPT)
+
+  const chSec = mock.sections.find(s => s.name === 'dsh-harness-kit:context-hygiene')
+  assert.ok(chSec)
+  assert.equal(chSec.order, 210)
+  assert.equal(chSec.interpolate, false)
+  assert.equal(chSec.text, DEFAULT_CONTEXT_HYGIENE_PROMPT)
+  assert.match(chSec.retirement, /dsh-harness-kit:context-hygiene/)
 
   const teamSec = mock.sections.find(s => s.name === 'dsh-harness-kit:team-delegation')
   assert.ok(teamSec)
