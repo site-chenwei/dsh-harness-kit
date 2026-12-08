@@ -527,8 +527,7 @@ test('apply wires overrides, ready ordering, surface suppression, extra prompt, 
   assert.match(patchedBash.description, /NEVER use this tool for file search/)
   assert.equal(patchedBash.parameters.properties.description.description, '"git status" → "Status"')
 
-  assert.equal(mock.registrations.length, 1)
-  assert.equal(mock.registrations[0].name, 'win_bash')
+  assert.deepEqual(mock.registrations.map(t => t.name), ['context_hygiene_audit', 'win_bash'])
 })
 
 test('apply degrades gracefully when optional internal loader modules are absent', async () => {
@@ -543,8 +542,7 @@ test('apply degrades gracefully when optional internal loader modules are absent
   assert.ok(mock.warnings.some(w => /optional module .*dsh-agent-preset unavailable/.test(w)))
   assert.equal(mock.sections.some(s => s.name === 'dsh-harness-kit:extra-system-prompt'), false)
   assert.equal(mock.sections.some(s => s.name === 'dsh-harness-kit:team-delegation'), false)
-  assert.equal(mock.registrations.length, 1)
-  assert.equal(mock.registrations[0].name, 'win_bash')
+  assert.deepEqual(mock.registrations.map(t => t.name), ['context_hygiene_audit', 'win_bash'])
 })
 
 test('apply restores the assemble hook when the plugin is disposed', async () => {
@@ -1048,12 +1046,12 @@ test('win_bash is inactive on non-win32 or when winBash.enabled is false', async
   } finally {
     Object.defineProperty(process, 'platform', platformDescriptor)
   }
-  assert.equal(mock.registrations.length, 0)
+  assert.equal(mock.registrations.some(t => t.name === 'win_bash' || t.name === 'bash'), false)
   assert.ok(mock.infos.some(m => /Windows-only/.test(m)))
 
   const disabledMock = buildMockHarnessContext()
   await onFakeWindows(() => apply(disabledMock.ctx, { winBash: { enabled: false } }), true)
-  assert.equal(disabledMock.registrations.length, 0)
+  assert.equal(disabledMock.registrations.some(t => t.name === 'win_bash' || t.name === 'bash'), false)
   assert.ok(disabledMock.infos.some(m => /disabled by configuration/.test(m)))
 })
 
@@ -1295,10 +1293,13 @@ test('apply disables tool-pwsh on Windows when Bash is available and mounts jobs
   assert.equal(withBashMock.warnings.some(w => /tool-pwsh/.test(w)), false)
 
   // Before jobs mounts, win_bash is foreground-only; after jobs mounts dynamically, schema upgrades
-  assert.equal([...withBashMock.activeRegistrations][0].parameters.properties.run_in_background, undefined)
+  const beforeMountWinBash = [...withBashMock.activeRegistrations].filter(t => t.name === 'win_bash')
+  assert.equal(beforeMountWinBash.length, 1)
+  assert.equal(beforeMountWinBash[0].parameters.properties.run_in_background, undefined)
   withBashMock.mountJobs(createFakeJobRegistry())
-  assert.equal(withBashMock.activeRegistrations.size, 1)
-  assert.ok([...withBashMock.activeRegistrations][0].parameters.properties.run_in_background)
+  const afterMountWinBash = [...withBashMock.activeRegistrations].filter(t => t.name === 'win_bash')
+  assert.equal(afterMountWinBash.length, 1)
+  assert.ok(afterMountWinBash[0].parameters.properties.run_in_background)
 
   // When Bash is unavailable on host, tool-pwsh remains active
   const missingUpdates = []

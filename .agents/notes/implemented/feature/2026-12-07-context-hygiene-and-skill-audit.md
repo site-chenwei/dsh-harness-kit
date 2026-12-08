@@ -145,6 +145,6 @@ flowchart LR
 
 ## Related notes
 
-- [收敛 contextHygiene 为默认 steer 模式并补齐系统提示词维护规则](./2026-12-08-context-hygiene-steer-default-and-prompt-rule.md)：部分取代本笔记中 `mode: 'note'` 默认值、保留 `note` 模式以及不向常驻系统提示词增加维护规则的设定。
+- [收敛 contextHygiene 为默认 steer 模式并补齐系统提示词维护规则](./2026-12-08-context-hygiene-steer-default-and-prompt-rule.md)：部分取代本笔记中 `mode: 'note'` 默认值、保留 `note` 模式、`skillTelemetry`/`exposeAuditTool` 默认 `false` 以及不向常驻系统提示词增加维护规则的设定。
 - [合并提示词覆写与带守卫的 Windows Bash 为 dsh-harness-kit](../architecture/2026-12-01-dsh-harness-kit-unified-plugin.md)：沿用其中确立的防循环依赖接线顺序与容错导入降级原则。
 - [按安全审查加固 Shell 守卫与插件生命周期](../bug-fix/2026-12-01-shell-guard-review-fixes.md)：沿用 `tools/post-execute` 不篡改 `decision.value` 的结构化边界约束。

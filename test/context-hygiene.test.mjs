@@ -181,8 +181,8 @@ test('Config schema validates and normalizes contextHygiene options', () => {
   assert.equal(defaults.contextHygiene.maxBytes, 12_800)
   assert.equal(defaults.contextHygiene.maxLines, 180)
   assert.deepEqual(defaults.contextHygiene.docFiles, ['AGENTS.md', 'README.md'])
-  assert.equal(defaults.contextHygiene.skillTelemetry, false)
-  assert.equal(defaults.contextHygiene.exposeAuditTool, false)
+  assert.equal(defaults.contextHygiene.skillTelemetry, true)
+  assert.equal(defaults.contextHygiene.exposeAuditTool, true)
   assert.equal(defaults.contextHygiene.registerSkill, true)
   assert.equal(defaults.contextHygiene.statsPath, '')
 
@@ -194,8 +194,8 @@ test('Config schema validates and normalizes contextHygiene options', () => {
       maxBytes: 10240,
       maxLines: 150,
       docFiles: ['AGENTS.md'],
-      skillTelemetry: true,
-      exposeAuditTool: true,
+      skillTelemetry: false,
+      exposeAuditTool: false,
       registerSkill: false,
       statsPath: ' /tmp/stats.json ',
     },
@@ -206,8 +206,8 @@ test('Config schema validates and normalizes contextHygiene options', () => {
   assert.equal(normalized.contextHygiene.maxBytes, 10240)
   assert.equal(normalized.contextHygiene.maxLines, 150)
   assert.deepEqual(normalized.contextHygiene.docFiles, ['AGENTS.md'])
-  assert.equal(normalized.contextHygiene.skillTelemetry, true)
-  assert.equal(normalized.contextHygiene.exposeAuditTool, true)
+  assert.equal(normalized.contextHygiene.skillTelemetry, false)
+  assert.equal(normalized.contextHygiene.exposeAuditTool, false)
   assert.equal(normalized.contextHygiene.registerSkill, false)
   assert.equal(normalized.contextHygiene.statsPath, '/tmp/stats.json')
 
@@ -493,10 +493,6 @@ test('skill telemetry records privacy-safe hits from both channels and auditSkil
 
   const settings = normalizeConfig({
     contextHygiene: {
-      mode: 'steer',
-      skillTelemetry: true,
-      exposeAuditTool: true,
-      registerSkill: true,
       statsPath,
     },
   }).contextHygiene
@@ -544,6 +540,7 @@ test('skill telemetry records privacy-safe hits from both channels and auditSkil
 
 test('apply wires contextHygiene safely alongside existing plugin capabilities', async () => {
   const registeredSkills = []
+  const registeredTools = []
   const events = new Map()
   const mockCtx = {
     logger: { info: () => {}, warn: () => {} },
@@ -577,7 +574,13 @@ test('apply wires contextHygiene safely alongside existing plugin capabilities',
       cb({
         ...mockCtx,
         systemPrompt: { section() {}, getSectionOrder: () => 600, assemble: async () => ({ tools: [] }) },
-        tools: { register: () => () => {}, getAll: () => [] },
+        tools: {
+          register: (def) => {
+            registeredTools.push(def)
+            return () => {}
+          },
+          getAll: () => [],
+        },
         subprocess: { spawn: () => ({}) },
       })
     },
@@ -586,6 +589,8 @@ test('apply wires contextHygiene safely alongside existing plugin capabilities',
   await apply(mockCtx, { winBash: { enabled: false } })
   assert.equal(registeredSkills.length, 1)
   assert.equal(registeredSkills[0].name, 'context-hygiene')
+  assert.equal(registeredTools.some(t => t.name === 'context_hygiene_audit'), true)
   assert.ok(events.has('tools/post-execute'))
   assert.ok(events.has('agent/turn-stopping'))
+  assert.ok(events.has('session/event'))
 })

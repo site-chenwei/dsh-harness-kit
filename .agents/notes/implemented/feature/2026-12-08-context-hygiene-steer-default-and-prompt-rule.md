@@ -18,6 +18,8 @@ Status: implemented
 2. **移除 `contextHygiene` 的 `note` 模式并将 `steer` 设为唯一开启默认（[config.js](../../../../lib/config.js)、[context-guard.js](../../../../lib/context-guard.js)、[README.md](../../../../README.md)）**：
    - `CONTEXT_HYGIENE_MODES` 收窄为 `['steer', 'off']`，`normalizeConfig` 默认 `contextHygiene.mode` 为 `'steer'`；Schema 校验直接拒绝 `'note'`，不保留旧配置值兼容回退（Shell 守卫 `GUARD_MODES` 的 `'note'` 保持不变）。
    - `applyContextGuard` 将 `tools/post-execute` 即时提醒条件收口为 `settings.mode === 'steer'`，在 `steer` 模式下同时保持 `tools/post-execute` 即时 `additionalContexts` 提示与 `agent/turn-stopping` 基线差分单轮拉回；`mode: 'off'` 关闭全部体检 Hook。
+3. **默认开启 `skillTelemetry` 与 `exposeAuditTool`（[config.js](../../../../lib/config.js)、[context-hygiene.js](../../../../lib/context-hygiene.js)、[README.md](../../../../README.md)）**：
+   - `normalizeConfig` 中 `contextHygiene.skillTelemetry` 与 `contextHygiene.exposeAuditTool` 默认值均由 `false` 改为 `true`，开箱即在本地收集去路径明文的 Skill 命中台账，并注册只读 `context_hygiene_audit` 诊断工具（两项仍可通过显式设为 `false` 关闭）。
 
 ## Alternatives considered
 
@@ -35,16 +37,18 @@ Status: implemented
 
 - **收益**：
   - 闭环覆盖语义维护（第 6 条提示词规则覆盖 `AGENTS.md` 与项目 Skill）与结构护栏（`steer` 模式在回合末拦截新增死链与体积膨胀）；
-  - `contextHygiene.mode` 收敛为 `steer` / `off` 两态且开箱即用默认开启 `steer`，降低理解与配置复杂度。
+  - `contextHygiene.mode` 收敛为 `steer` / `off` 两态且开箱即用默认开启 `steer`，降低理解与配置复杂度；
+  - Skill 命中台账与只读审计工具开箱即用，无需额外修改 profile 配置即可积累命中率并随时自检僵尸 Skill。
 - **代价与限制**：
   - `DEFAULT_EXTRA_SYSTEM_PROMPT` 新增 1 条短句（约 35 tokens 的常驻开销），仍可通过 `extraSystemPrompt: false` 关闭；
+  - 默认启用 `exposeAuditTool: true` 会让 `context_hygiene_audit` 工具 schema 常驻会话工具列表并消耗少量常驻 token，默认启用 `skillTelemetry: true` 会在命中 Skill 时被动写入 `~/.dsh/context-hygiene-stats.json`（均可通过显式设为 `false` 关闭）；
   - 属于对 `contextHygiene.mode: 'note'` 的破坏性配置收窄：若已有 profile 显式配置了 `mode: note`，需改为 `steer`、移除该行或改为 `off`；
   - 默认启用 `steer` 后，包含 `bash`/`pwsh`/`win_bash` 等变更白名单工具调用的轮次在回合末会执行一次 `git status --porcelain` 快速剪枝检查（仅在工作区存在新增/删除/重命名或文档/脚本变更时继续扫描文档）。
 
 ## Verification
 
 - `npm run check`：全仓 JS/MJS 语法检查通过。
-- `node --test test/context-hygiene.test.mjs test/plugin.test.mjs`：37/37 用例通过（覆盖 `DEFAULT_EXTRA_SYSTEM_PROMPT` 新规则、`CONTEXT_HYGIENE_MODES` 收窄为 `['steer', 'off']`、`note` 校验拒绝、默认 `steer` 行为与 `off` 全不注册）。
+- `node --test test/context-hygiene.test.mjs test/plugin.test.mjs`：37/37 用例通过（覆盖 `DEFAULT_EXTRA_SYSTEM_PROMPT` 新规则、`CONTEXT_HYGIENE_MODES` 收窄为 `['steer', 'off']`、`note` 校验拒绝、默认 `steer` + `skillTelemetry: true` + `exposeAuditTool: true` 接线与 `off` 全不注册）。
 - 运行 `write-notes-like-deepseek` 校验脚本（`verify-agent-note-tree.ts`、`verify-agent-note-format.ts`、`verify-archived-agent-notes.ts`）通过。
 
 ## Related notes
