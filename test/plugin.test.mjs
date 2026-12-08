@@ -127,6 +127,8 @@ test('normalizeConfig applies out-of-the-box defaults and supports overrides', (
   assert.match(defaults.extraSystemPrompt, /ambiguous, ask briefly/)
   assert.match(defaults.extraSystemPrompt, /pre-existing baseline/)
   assert.match(defaults.extraSystemPrompt, /not explicitly authorized/)
+  assert.match(defaults.extraSystemPrompt, /`AGENTS\.md` or project skills/)
+  assert.match(defaults.extraSystemPrompt, /skip doc\/skill edits for routine local fixes/)
   assert.doesNotMatch(defaults.extraSystemPrompt, /Code minimalism|ask_user_question|NEVER/)
   assert.equal(defaults.teamDelegation, '')
   assert.equal(defaults.teamTeammatePrompt, '')

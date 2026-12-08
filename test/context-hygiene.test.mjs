@@ -174,10 +174,10 @@ function createGuardHarness(options = {}) {
 
 test('Config schema validates and normalizes contextHygiene options', () => {
   const validate = Config['~standard'].validate
-  assert.deepEqual(CONTEXT_HYGIENE_MODES, ['steer', 'note', 'off'])
+  assert.deepEqual(CONTEXT_HYGIENE_MODES, ['steer', 'off'])
 
   const defaults = normalizeConfig({})
-  assert.equal(defaults.contextHygiene.mode, 'note')
+  assert.equal(defaults.contextHygiene.mode, 'steer')
   assert.equal(defaults.contextHygiene.maxBytes, 12_800)
   assert.equal(defaults.contextHygiene.maxLines, 180)
   assert.deepEqual(defaults.contextHygiene.docFiles, ['AGENTS.md', 'README.md'])
@@ -186,9 +186,11 @@ test('Config schema validates and normalizes contextHygiene options', () => {
   assert.equal(defaults.contextHygiene.registerSkill, true)
   assert.equal(defaults.contextHygiene.statsPath, '')
 
+  assert.ok(validate({ contextHygiene: { mode: 'steer' } }).value)
+
   const valid = validate({
     contextHygiene: {
-      mode: 'steer',
+      mode: 'off',
       maxBytes: 10240,
       maxLines: 150,
       docFiles: ['AGENTS.md'],
@@ -200,7 +202,7 @@ test('Config schema validates and normalizes contextHygiene options', () => {
   })
   assert.ok(valid.value)
   const normalized = normalizeConfig(valid.value)
-  assert.equal(normalized.contextHygiene.mode, 'steer')
+  assert.equal(normalized.contextHygiene.mode, 'off')
   assert.equal(normalized.contextHygiene.maxBytes, 10240)
   assert.equal(normalized.contextHygiene.maxLines, 150)
   assert.deepEqual(normalized.contextHygiene.docFiles, ['AGENTS.md'])
@@ -211,7 +213,8 @@ test('Config schema validates and normalizes contextHygiene options', () => {
 
   assert.match(validate({ contextHygiene: 'bad' }).issues[0].message, /contextHygiene must be an object/)
   assert.match(validate({ contextHygiene: { unknown: 1 } }).issues[0].message, /unknown config key "contextHygiene\.unknown"/)
-  assert.match(validate({ contextHygiene: { mode: 'block' } }).issues[0].message, /contextHygiene\.mode must be one of steer, note, off/)
+  assert.match(validate({ contextHygiene: { mode: 'block' } }).issues[0].message, /contextHygiene\.mode must be one of steer, off/)
+  assert.match(validate({ contextHygiene: { mode: 'note' } }).issues[0].message, /contextHygiene\.mode must be one of steer, off/)
   assert.match(validate({ contextHygiene: { maxBytes: 0 } }).issues[0].message, /maxBytes must be at least 1/)
   assert.match(validate({ contextHygiene: { maxLines: 'ten' } }).issues[0].message, /maxLines must be a finite number/)
   assert.match(validate({ contextHygiene: { docFiles: [''] } }).issues[0].message, /non-empty strings/)
@@ -343,7 +346,7 @@ test('applyContextGuard injects additionalContexts on doc edits without mutating
   writeFiles(dir, { 'AGENTS.md': '# Map\n\nBroken `src/ghost.js`.\n' })
   const agent = { session: { header: { cwd: dir } } }
   const harness = createGuardHarness({ cwd: dir })
-  applyContextGuard(harness.ctx, normalizeConfig({ contextHygiene: { mode: 'note' } }).contextHygiene)
+  applyContextGuard(harness.ctx, normalizeConfig({}).contextHygiene)
 
   // Unrelated file edit should pass through untouched.
   const untouched = await harness.runPostExecute(
@@ -431,10 +434,12 @@ test('applyContextGuard steer mode uses baseline diff and steers at most once pe
   await harness.emitTurnStopping({ agent, turn: 2, signal: new AbortController().signal })
   assert.equal(steered.length, 2)
 
-  // `note` mode does not register `agent/turn-stopping`.
-  const noteHarness = createGuardHarness({ cwd: dir })
-  applyContextGuard(noteHarness.ctx, normalizeConfig({ contextHygiene: { mode: 'note' } }).contextHygiene)
-  assert.equal(noteHarness.events.has('agent/turn-stopping'), false)
+  // `off` mode does not register `agent/turn-stopping`, `tools/post-execute`, or `tools/pre-execute`.
+  const offHarness = createGuardHarness({ cwd: dir })
+  applyContextGuard(offHarness.ctx, normalizeConfig({ contextHygiene: { mode: 'off' } }).contextHygiene)
+  assert.equal(offHarness.events.has('agent/turn-stopping'), false)
+  assert.equal(offHarness.events.has('tools/post-execute'), false)
+  assert.equal(offHarness.events.has('tools/pre-execute'), false)
 }))
 
 test('applyContextGuard off mode registers nothing when telemetry/audit/skill are disabled', () => {
@@ -488,7 +493,7 @@ test('skill telemetry records privacy-safe hits from both channels and auditSkil
 
   const settings = normalizeConfig({
     contextHygiene: {
-      mode: 'note',
+      mode: 'steer',
       skillTelemetry: true,
       exposeAuditTool: true,
       registerSkill: true,
@@ -578,8 +583,9 @@ test('apply wires contextHygiene safely alongside existing plugin capabilities',
     },
   }
 
-  await apply(mockCtx, { winBash: { enabled: false }, contextHygiene: { mode: 'note' } })
+  await apply(mockCtx, { winBash: { enabled: false } })
   assert.equal(registeredSkills.length, 1)
   assert.equal(registeredSkills[0].name, 'context-hygiene')
   assert.ok(events.has('tools/post-execute'))
+  assert.ok(events.has('agent/turn-stopping'))
 })
