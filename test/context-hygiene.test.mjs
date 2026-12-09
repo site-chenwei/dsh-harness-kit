@@ -574,6 +574,13 @@ test('skill telemetry records privacy-safe hits from both channels and auditSkil
         provider: 'dsh-harness-kit',
         invocation: { modelInvocable: false, userInvocable: true },
       },
+      {
+        name: 'align',
+        description: 'User-invoked align workflow',
+        source: 'runtime',
+        provider: 'dsh-harness-kit',
+        invocation: { modelInvocable: false, userInvocable: true },
+      },
     ],
   })
 
@@ -621,6 +628,10 @@ test('skill telemetry records privacy-safe hits from both channels and auditSkil
   assert.match(auditTool.description, /not after routine edits/)
   const auditOutput = await auditTool.execute({}, { agent, signal: new AbortController().signal })
   assert.deepEqual(auditOutput.skillAudit.zombieCandidates, ['zombie-skill'])
+  assert.equal(
+    auditOutput.skillAudit.totalResidentDescriptionChars,
+    'Frequently used helper.'.length + 'Never invoked heavy skill.'.length,
+  )
   assert.match(auditOutput.summary, /zombie-skill.*hits=0, lastUsed=never.*\[zombie-candidate\]/)
   assert.match(auditOutput.summary, /used-skill.*hits=2, lastUsed=\d{4}-\d{2}-\d{2}T/)
   const rendered = auditTool.output.render({}, auditOutput)
@@ -694,8 +705,7 @@ test('apply wires contextHygiene safely alongside existing plugin capabilities',
   }
 
   const defaultRes = await runApply({ winBash: { enabled: false } })
-  assert.equal(defaultRes.registeredSkills.length, 1)
-  assert.equal(defaultRes.registeredSkills[0].name, 'context-hygiene')
+  assert.deepEqual(defaultRes.registeredSkills.map(s => s.name).sort(), ['align', 'context-hygiene'])
   assert.equal(defaultRes.registeredTools.some(t => t.name === 'context_hygiene_audit'), true)
   const chSec = defaultRes.sections.find(s => s.name === 'dsh-harness-kit:context-hygiene')
   assert.ok(chSec)
@@ -740,6 +750,9 @@ test('apply wires contextHygiene safely alongside existing plugin capabilities',
   assert.equal(noPromptRes.sections.some(s => s.name === 'dsh-harness-kit:context-hygiene'), false)
   assert.ok(noPromptRes.events.has('tools/post-execute'))
   assert.ok(noPromptRes.events.has('agent/turn-stopping'))
+
+  const noAlignRes = await runApply({ winBash: { enabled: false }, alignCommand: false })
+  assert.deepEqual(noAlignRes.registeredSkills.map(s => s.name), ['context-hygiene'])
 
   const offRes = await runApply({ winBash: { enabled: false }, contextHygiene: { mode: 'off' } })
   assert.equal(offRes.sections.some(s => s.name === 'dsh-harness-kit:context-hygiene'), false)

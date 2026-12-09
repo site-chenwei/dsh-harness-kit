@@ -3,7 +3,9 @@ import fs from 'node:fs'
 import test from 'node:test'
 
 import {
+  ALIGN_COMMAND_NAME,
   Config,
+  DEFAULT_ALIGN_COMMAND_PROMPT,
   DEFAULT_CONTEXT_HYGIENE_PROMPT,
   DEFAULT_EXTRA_SYSTEM_PROMPT,
   DEFAULT_TEAM_DELEGATION_PROMPT,
@@ -89,6 +91,8 @@ test('Config schema validates defaults, types, unknown keys, and regexes', () =>
   assert.deepEqual(validate({}).value, {})
   assert.equal(validate({ extraSystemPrompt: false }).value.extraSystemPrompt, false)
   assert.equal(validate({ extraSystemPrompt: 'custom prompt' }).value.extraSystemPrompt, 'custom prompt')
+  assert.equal(validate({ alignCommand: false }).value.alignCommand, false)
+  assert.equal(validate({ alignCommand: 'custom align' }).value.alignCommand, 'custom align')
   assert.equal(validate({ teamDelegation: true }).value.teamDelegation, true)
   assert.equal(validate({ teamDelegation: 'custom team prompt' }).value.teamDelegation, 'custom team prompt')
   assert.equal(
@@ -105,6 +109,7 @@ test('Config schema validates defaults, types, unknown keys, and regexes', () =>
   assert.match(validate({ patchShellSchemas: 'yes' }).issues[0].message, /must be a boolean/)
   assert.match(validate({ disabledTools: [''] }).issues[0].message, /non-empty preset row ids/)
   assert.match(validate({ extraSystemPrompt: 123 }).issues[0].message, /must be a boolean or string/)
+  assert.match(validate({ alignCommand: 123 }).issues[0].message, /alignCommand must be a boolean or string/)
   assert.match(validate({ teamDelegation: 123 }).issues[0].message, /must be a boolean or string/)
   assert.match(validate({ winBash: { timeoutMs: '1000' } }).issues[0].message, /must be a finite number/)
   assert.match(validate({ winBash: { timeoutMs: 0 } }).issues[0].message, /at least 1/)
@@ -161,6 +166,20 @@ test('normalizeConfig applies out-of-the-box defaults and supports overrides', (
   assert.equal(normalizeConfig({ extraSystemPrompt: false }).extraSystemPrompt, '')
   assert.equal(normalizeConfig({ extraSystemPrompt: '   ' }).extraSystemPrompt, '')
   assert.equal(normalizeConfig({ extraSystemPrompt: '  Custom rule.  ' }).extraSystemPrompt, 'Custom rule.')
+  assert.equal(ALIGN_COMMAND_NAME, 'align')
+  assert.equal(defaults.alignCommand, DEFAULT_ALIGN_COMMAND_PROMPT)
+  assert.match(DEFAULT_ALIGN_COMMAND_PROMPT, /read-only inspection/)
+  assert.match(DEFAULT_ALIGN_COMMAND_PROMPT, /do NOT edit files, run mutating commands, or start implementation/)
+  assert.match(DEFAULT_ALIGN_COMMAND_PROMPT, /1\. \*\*Goal\*\*/)
+  assert.match(DEFAULT_ALIGN_COMMAND_PROMPT, /2\. \*\*Underlying problem\*\*/)
+  assert.match(DEFAULT_ALIGN_COMMAND_PROMPT, /3\. \*\*Constraints, assumptions & non-goals\*\*/)
+  assert.match(DEFAULT_ALIGN_COMMAND_PROMPT, /4\. \*\*Success criteria\*\*/)
+  assert.match(DEFAULT_ALIGN_COMMAND_PROMPT, /5\. \*\*Uncertainties & likely misreadings\*\*/)
+  assert.doesNotMatch(DEFAULT_ALIGN_COMMAND_PROMPT, /start immediately|skip confirmation/i)
+  assert.equal(normalizeConfig({ alignCommand: true }).alignCommand, DEFAULT_ALIGN_COMMAND_PROMPT)
+  assert.equal(normalizeConfig({ alignCommand: false }).alignCommand, '')
+  assert.equal(normalizeConfig({ alignCommand: '   ' }).alignCommand, '')
+  assert.equal(normalizeConfig({ alignCommand: '  Custom align.  ' }).alignCommand, 'Custom align.')
   assert.equal(normalizeConfig({ teamDelegation: true }).teamDelegation, DEFAULT_TEAM_DELEGATION_PROMPT)
   assert.equal(normalizeConfig({ teamDelegation: true }).teamTeammatePrompt, DEFAULT_TEAM_TEAMMATE_PROMPT)
   assert.match(normalizeConfig({ teamDelegation: true }).teamDelegation, /## Team Delegation/)
@@ -274,6 +293,8 @@ function buildMockHarnessContext(options = {}) {
   const sections = []
   const registrations = []
   const activeRegistrations = new Set()
+  const registeredSkills = []
+  const activeSkills = new Set()
   const jobsInjectCallbacks = []
   const updatedEntries = []
   const warnings = []
@@ -416,6 +437,20 @@ function buildMockHarnessContext(options = {}) {
         },
         ...extra,
       })
+      if (deps.includes('skills')) {
+        callback(makeScopedCtx({
+          skills: {
+            register(skill) {
+              registeredSkills.push(skill)
+              activeSkills.add(skill)
+              return () => {
+                activeSkills.delete(skill)
+              }
+            },
+          },
+        }))
+        return
+      }
       if (deps.includes('jobs')) {
         jobsInjectCallbacks.push(callback)
         const liveJobs = services.get('jobs') ?? options.jobs
@@ -472,6 +507,8 @@ function buildMockHarnessContext(options = {}) {
     sections,
     registrations,
     activeRegistrations,
+    registeredSkills,
+    activeSkills,
     updatedEntries,
     warnings,
     infos,
@@ -546,6 +583,32 @@ test('apply wires overrides, ready ordering, surface suppression, extra prompt, 
   assert.equal(patchedBash.parameters.properties.description.description, '"git status" → "Status"')
 
   assert.deepEqual(mock.registrations.map(t => t.name), ['context_hygiene_audit', 'win_bash'])
+  const alignSkill = mock.registeredSkills.find(s => s.name === 'align')
+  assert.ok(alignSkill)
+  assert.deepEqual(alignSkill.invocation, { modelInvocable: false, userInvocable: true })
+  assert.equal(alignSkill.source, 'runtime')
+  assert.equal(alignSkill.provider, 'dsh-harness-kit')
+  assert.equal(alignSkill.content, DEFAULT_ALIGN_COMMAND_PROMPT)
+})
+
+test('alignCommand registers /align independently of contextHygiene, supports overrides/disable, and disposes cleanly', async () => {
+  const defaultMock = buildMockHarnessContext()
+  await apply(defaultMock.ctx, {
+    winBash: { enabled: false },
+    contextHygiene: { mode: 'off', registerSkill: false },
+  })
+  assert.deepEqual([...defaultMock.activeSkills].map(s => s.name), ['align'])
+  for (const dispose of defaultMock.disposers) dispose()
+  assert.equal(defaultMock.activeSkills.size, 0)
+
+  const disabledMock = buildMockHarnessContext()
+  await apply(disabledMock.ctx, { winBash: { enabled: false }, alignCommand: false })
+  assert.deepEqual([...disabledMock.activeSkills].map(s => s.name), ['context-hygiene'])
+
+  const customMock = buildMockHarnessContext()
+  await apply(customMock.ctx, { winBash: { enabled: false }, alignCommand: '  Custom align prompt.  ' })
+  const customAlign = customMock.registeredSkills.find(s => s.name === 'align')
+  assert.equal(customAlign.content, 'Custom align prompt.')
 })
 
 test('apply degrades gracefully when optional internal loader modules are absent', async () => {
@@ -561,6 +624,12 @@ test('apply degrades gracefully when optional internal loader modules are absent
   assert.equal(mock.sections.some(s => s.name === 'dsh-harness-kit:extra-system-prompt'), false)
   assert.equal(mock.sections.some(s => s.name === 'dsh-harness-kit:team-delegation'), false)
   assert.deepEqual(mock.registrations.map(t => t.name), ['context_hygiene_audit', 'win_bash'])
+  const alignSkill = mock.registeredSkills.find(s => s.name === 'align')
+  assert.ok(alignSkill)
+  assert.deepEqual(alignSkill.invocation, { modelInvocable: false, userInvocable: true })
+  assert.equal(alignSkill.source, 'runtime')
+  assert.equal(alignSkill.provider, 'dsh-harness-kit')
+  assert.equal(alignSkill.content, DEFAULT_ALIGN_COMMAND_PROMPT)
 })
 
 test('apply restores the assemble hook when the plugin is disposed', async () => {
