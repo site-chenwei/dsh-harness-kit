@@ -55,4 +55,5 @@ Status: implemented
 ## Related notes
 
 - [为 dsh-harness-kit 引入上下文保鲜门禁与 Skill 审计子系统（context-hygiene）](./2026-12-07-context-hygiene-and-skill-audit.md)：本笔记部分取代其中默认 `mode: 'note'`、保留 `note` 模式及 `0` 常驻提示词规则的设定。
-- [收敛内置提示词边界并清理 Shell Schema 误伤与重复](../bug-fix/2026-12-04-prompt-review-refinements.md)：保持其确立的 5 条 `Execution Discipline` 正交不变，将上下文维护规则拆入独立 `dsh-harness-kit:context-hygiene` section。
+- [收敛内置提示词边界并清理 Shell Schema 误伤与重复](../bug-fix/2026-12-04-prompt-review-refinements.md)：保持其确立的 `Execution Discipline` 正交结构，将上下文维护规则拆入独立 `dsh-harness-kit:context-hygiene` section。
+- [统一收敛默认提示词边界、子代理门控与上下文体检差分](../bug-fix/2026-12-09-prompt-and-context-hygiene-refinements.md)：新增 `contextHygiene.prompt` 配置与子代理/Teammate 门控，并将 `tools/post-execute` 接入基线差分、统一 `/context-hygiene` 为英文闭环。

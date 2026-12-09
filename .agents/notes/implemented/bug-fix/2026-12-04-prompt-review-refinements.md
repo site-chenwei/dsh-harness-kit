@@ -34,7 +34,7 @@ Status: implemented
 
 - **收益**：消除 Shell Schema 对 `&&` / `|` 与常规 `git` 子命令的字面误伤及跨平台命令串味；减少全局提示词、`win_bash` 描述与引导段之间的重复 token；补齐 `Execution Discipline` 在模糊澄清、基线故障熔断与已授权动作上的行为边界；`win_bash` 相关 section 具备完整的 `retirement` 撤回文本与 `TOOL_BASH` 顺序回退。
 - **代价与已知上限**：明确假定用户运行在具备全套专用文件工具的 DSH `danger-full-access` 会话中；在受限沙箱模式下 `win_bash` 仍只在调用时返回 `EXECUTOR_UNAVAILABLE`，提示段不会主动切换为劝退文案；`patchShellToolSchemas` 与 `win_bash` 提示仍未做到跨平台按操作系统过滤单句，保留两者的通用性。
-- **后续演进**：`win_bash` 接入 `ctx.jobs` 后对应的后台文案与默认停用 `tool-pwsh` 提示调整见 [2026-12-04-win-bash-jobs-and-pwsh-replacement.md](../feature/2026-12-04-win-bash-jobs-and-pwsh-replacement.md)。
+- **后续演进**：`win_bash` 接入 `ctx.jobs` 后对应的后台文案与默认停用 `tool-pwsh` 提示调整见 [2026-12-04-win-bash-jobs-and-pwsh-replacement.md](../feature/2026-12-04-win-bash-jobs-and-pwsh-replacement.md)；安全门禁拆分、验证范围放宽与 `win_bash` 动态后台引导进一步收敛见 [2026-12-09-prompt-and-context-hygiene-refinements.md](./2026-12-09-prompt-and-context-hygiene-refinements.md)。
 
 ## Verification
 

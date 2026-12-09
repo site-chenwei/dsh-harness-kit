@@ -87,6 +87,9 @@ function createGuardHarness(options = {}) {
       if (key === 'skills') {
         return options.skillsService
       }
+      if (key === 'subagents' && Object.hasOwn(options, 'subagents')) {
+        return options.subagents
+      }
       return undefined
     },
     tools: {
@@ -179,6 +182,7 @@ test('Config schema validates and normalizes contextHygiene options', () => {
 
   const defaults = normalizeConfig({})
   assert.equal(defaults.contextHygiene.mode, 'steer')
+  assert.equal(defaults.contextHygiene.prompt, DEFAULT_CONTEXT_HYGIENE_PROMPT)
   assert.equal(defaults.contextHygiene.maxBytes, 12_800)
   assert.equal(defaults.contextHygiene.maxLines, 180)
   assert.deepEqual(defaults.contextHygiene.docFiles, ['AGENTS.md', 'README.md'])
@@ -187,7 +191,10 @@ test('Config schema validates and normalizes contextHygiene options', () => {
   assert.equal(defaults.contextHygiene.registerSkill, true)
   assert.equal(defaults.contextHygiene.statsPath, '')
 
-  assert.ok(validate({ contextHygiene: { mode: 'steer' } }).value)
+  assert.ok(validate({ contextHygiene: { mode: 'steer', prompt: true } }).value)
+  assert.equal(normalizeConfig({ contextHygiene: { prompt: false } }).contextHygiene.prompt, '')
+  assert.equal(normalizeConfig({ contextHygiene: { prompt: '   ' } }).contextHygiene.prompt, '')
+  assert.equal(normalizeConfig({ contextHygiene: { prompt: '  Custom hygiene.  ' } }).contextHygiene.prompt, 'Custom hygiene.')
 
   const valid = validate({
     contextHygiene: {
@@ -216,6 +223,7 @@ test('Config schema validates and normalizes contextHygiene options', () => {
   assert.match(validate({ contextHygiene: { unknown: 1 } }).issues[0].message, /unknown config key "contextHygiene\.unknown"/)
   assert.match(validate({ contextHygiene: { mode: 'block' } }).issues[0].message, /contextHygiene\.mode must be one of steer, off/)
   assert.match(validate({ contextHygiene: { mode: 'note' } }).issues[0].message, /contextHygiene\.mode must be one of steer, off/)
+  assert.match(validate({ contextHygiene: { prompt: 123 } }).issues[0].message, /contextHygiene\.prompt must be a boolean or string/)
   assert.match(validate({ contextHygiene: { maxBytes: 0 } }).issues[0].message, /maxBytes must be at least 1/)
   assert.match(validate({ contextHygiene: { maxLines: 'ten' } }).issues[0].message, /maxLines must be a finite number/)
   assert.match(validate({ contextHygiene: { docFiles: [''] } }).issues[0].message, /non-empty strings/)
@@ -318,6 +326,10 @@ test('diffContextHealth suppresses pre-existing legacy debt while catching new r
       { code: 'size-limit', file: 'AGENTS.md', line: 1, actual: 15000, limit: 12800, message: 'too big' },
       { code: 'dead-path', file: 'AGENTS.md', line: 10, target: 'src/legacy.js', message: 'missing' },
     ],
+    warnings: [
+      { code: 'line-anchor', file: 'AGENTS.md', line: 4, target: 'src/app.js:12', message: 'anchor' },
+      { code: 'stale-tombstone', file: 'AGENTS.md', line: 1, message: '3 tombstones' },
+    ],
   }
 
   const unchanged = diffContextHealth(baseline, {
@@ -326,9 +338,15 @@ test('diffContextHealth suppresses pre-existing legacy debt while catching new r
       { code: 'size-limit', file: 'AGENTS.md', line: 1, actual: 14800, limit: 12800, message: 'still big' },
       { code: 'dead-path', file: 'AGENTS.md', line: 12, target: 'src/legacy.js', message: 'missing' },
     ],
+    warnings: [
+      { code: 'line-anchor', file: 'AGENTS.md', line: 8, target: 'src/app.js:12', message: 'anchor' },
+      { code: 'stale-tombstone', file: 'AGENTS.md', line: 1, message: '4 tombstones' },
+    ],
   })
   assert.equal(unchanged.hasNewErrors, false)
   assert.equal(unchanged.preExistingErrors.length, 2)
+  assert.equal(unchanged.newWarnings.length, 0)
+  assert.equal(unchanged.preExistingWarnings.length, 2)
 
   const worsened = diffContextHealth(baseline, {
     ok: false,
@@ -337,10 +355,17 @@ test('diffContextHealth suppresses pre-existing legacy debt while catching new r
       { code: 'dead-path', file: 'AGENTS.md', line: 12, target: 'src/legacy.js', message: 'missing' },
       { code: 'dead-link', file: 'AGENTS.md', line: 20, target: 'docs/new-bad.md', message: 'broken' },
     ],
+    warnings: [
+      { code: 'line-anchor', file: 'AGENTS.md', line: 8, target: 'src/app.js:12', message: 'anchor' },
+      { code: 'line-anchor', file: 'AGENTS.md', line: 22, target: 'src/app.js:99', message: 'new anchor' },
+      { code: 'unlisted-script', file: 'AGENTS.md', line: 1, message: 'missing script' },
+    ],
   })
   assert.equal(worsened.hasNewErrors, true)
   assert.deepEqual(worsened.newErrors.map(e => e.code), ['size-limit', 'dead-link'])
   assert.equal(worsened.preExistingErrors.length, 1)
+  assert.deepEqual(worsened.newWarnings.map(w => w.code), ['line-anchor', 'unlisted-script'])
+  assert.equal(worsened.preExistingWarnings.length, 1)
 })
 
 test('applyContextGuard injects additionalContexts on doc edits without mutating decision.value', () => withTempDirAsync(async (dir) => {
@@ -390,6 +415,43 @@ test('applyContextGuard injects additionalContexts on doc edits without mutating
     { kind: 'accept' },
   )
   assert.equal(remote.additionalContexts, undefined)
+
+  // With a captured baseline, post-execute ignores pre-existing debt and reports only newly introduced issues.
+  harness.setEnvironment(undefined)
+  const legacyBody = [
+    '# Map',
+    '',
+    'Legacy `src/legacy-dead.js` at src/legacy-dead.js:12.',
+    ...Array.from({ length: 5 }, (_, idx) => `Rule ${idx + 1}: keep things tidy and accurate.`),
+  ].join('\n')
+  writeFiles(dir, { 'AGENTS.md': legacyBody })
+  const scopedAgent = { session: { header: { cwd: dir } } }
+  const scopedHarness = createGuardHarness({ cwd: dir })
+  applyContextGuard(scopedHarness.ctx, normalizeConfig({ contextHygiene: { maxBytes: 120, maxLines: 5 } }).contextHygiene)
+
+  await scopedHarness.runPreExecute({ name: 'edit', agent: scopedAgent, arguments: { file_path: 'AGENTS.md' } })
+  // Minor edit that slightly shrinks oversized doc without fixing legacy issues -> no notice.
+  writeFiles(dir, { 'AGENTS.md': legacyBody.replace('accurate.', 'ok.') })
+  const unchangedPost = await scopedHarness.runPostExecute(
+    { name: 'edit', agent: scopedAgent, arguments: { file_path: 'AGENTS.md' } },
+    { isError: false },
+    { kind: 'accept' },
+  )
+  assert.equal(unchangedPost.additionalContexts, undefined)
+
+  // Adding a new dead path triggers notice mentioning ONLY the new issue + skipped legacy note.
+  writeFiles(dir, { 'AGENTS.md': `${legacyBody.replace('accurate.', 'ok.')}\nSee \`src/new-dead.js\`.` })
+  const regressedPost = await scopedHarness.runPostExecute(
+    { name: 'edit', agent: scopedAgent, arguments: { file_path: 'AGENTS.md' } },
+    { isError: false },
+    { kind: 'accept' },
+  )
+  assert.equal(regressedPost.additionalContexts.length, 1)
+  const regressedText = regressedPost.additionalContexts[0].content[0].text
+  assert.match(regressedText, /src\/new-dead\.js/)
+  assert.doesNotMatch(regressedText, /src\/legacy-dead\.js/)
+  assert.doesNotMatch(regressedText, /\brun \/context-hygiene\b/)
+  assert.match(regressedText, /mention \/context-hygiene to the user/)
 }))
 
 test('applyContextGuard steer mode uses baseline diff and steers at most once per turn', () => withTempDirAsync(async (dir) => {
@@ -419,7 +481,9 @@ test('applyContextGuard steer mode uses baseline diff and steers at most once pe
   await harness.emitTurnStopping({ agent, turn: 1, signal: new AbortController().signal })
   assert.equal(steered.length, 1)
   assert.match(steered[0].content[0].text, /src\/newly-missing\.js/)
-  assert.match(steered[0].content[0].text, /\/context-hygiene/)
+  assert.match(steered[0].content[0].text, /Fix only the newly introduced issue\(s\)/)
+  assert.match(steered[0].content[0].text, /mention \/context-hygiene to the user/)
+  assert.doesNotMatch(steered[0].content[0].text, /\brun \/context-hygiene\b/)
 
   // Re-entering turn-stopping on the same turn 1 must NOT steer a second time.
   harness.emitToolsResult({ name: 'edit', agent }, { isError: false })
@@ -434,6 +498,27 @@ test('applyContextGuard steer mode uses baseline diff and steers at most once pe
   harness.emitToolsResult({ name: 'edit', agent }, { isError: false })
   await harness.emitTurnStopping({ agent, turn: 2, signal: new AbortController().signal })
   assert.equal(steered.length, 2)
+
+  // Subagents/teammates must NOT be steered out of their write_scopes during turn-stopping.
+  const subSteered = []
+  const subOriginAgent = { session: { header: { cwd: dir, origin: 'subagent' } }, steer: msg => subSteered.push(msg) }
+  harness.emitToolsResult({ name: 'edit', agent: subOriginAgent }, { isError: false })
+  await harness.emitTurnStopping({ agent: subOriginAgent, turn: 1, signal: new AbortController().signal })
+  assert.equal(subSteered.length, 0)
+
+  const leadAgent = { session: { header: { cwd: dir, origin: 'user' } } }
+  const teammateAgent = { session: { header: { cwd: dir, origin: 'user' } }, steer: msg => subSteered.push(msg) }
+  const teamHarness = createGuardHarness({
+    cwd: dir,
+    subagents: {
+      namesOf: target => (target === teammateAgent ? { self: 'worker', parent: 'lead' } : { self: 'lead', parent: undefined }),
+    },
+  })
+  applyContextGuard(teamHarness.ctx, normalizeConfig({ contextHygiene: { mode: 'steer' } }).contextHygiene)
+  teamHarness.emitToolsResult({ name: 'edit', agent: teammateAgent }, { isError: false })
+  await teamHarness.emitTurnStopping({ agent: teammateAgent, turn: 1, signal: new AbortController().signal })
+  assert.equal(subSteered.length, 0)
+  assert.ok(leadAgent)
 
   // `off` mode does not register `agent/turn-stopping`, `tools/post-execute`, or `tools/pre-execute`.
   const offHarness = createGuardHarness({ cwd: dir })
@@ -500,10 +585,16 @@ test('skill telemetry records privacy-safe hits from both channels and auditSkil
 
   applyContextGuard(harness.ctx, settings)
 
-  // Verify user-only runtime skill registration.
+  // Verify user-only runtime skill registration & English workflow instructions.
   assert.equal(harness.registeredSkills.length, 1)
   assert.equal(harness.registeredSkills[0].name, 'context-hygiene')
   assert.deepEqual(harness.registeredSkills[0].invocation, { modelInvocable: false, userInvocable: true })
+  const skillText = harness.registeredSkills[0].content
+  assert.match(skillText, /<= 12,800/)
+  assert.match(skillText, /`glob`/)
+  assert.match(skillText, /`lastUsed`/)
+  assert.match(skillText, /never delete or edit any global or shared Skill source file without explicit user confirmation/)
+  assert.doesNotMatch(skillText, /6–12 KB|6 条法则|[\u4e00-\u9fff]/)
 
   // Channel 1: `skill` tool execution via tools/result.
   harness.emitToolsResult({ name: 'skill', agent, arguments: { name: 'used-skill' } }, {
@@ -526,9 +617,12 @@ test('skill telemetry records privacy-safe hits from both channels and auditSkil
 
   const auditTool = harness.registeredTools.find(t => t.name === 'context_hygiene_audit')
   assert.ok(auditTool)
+  assert.match(auditTool.description, /Call only when auditing docs\/skills or running \/context-hygiene/)
+  assert.match(auditTool.description, /not after routine edits/)
   const auditOutput = await auditTool.execute({}, { agent, signal: new AbortController().signal })
   assert.deepEqual(auditOutput.skillAudit.zombieCandidates, ['zombie-skill'])
-  assert.match(auditOutput.summary, /zombie-skill.*\[zombie-candidate\]/)
+  assert.match(auditOutput.summary, /zombie-skill.*hits=0, lastUsed=never.*\[zombie-candidate\]/)
+  assert.match(auditOutput.summary, /used-skill.*hits=2, lastUsed=\d{4}-\d{2}-\d{2}T/)
   const rendered = auditTool.output.render({}, auditOutput)
   assert.match(rendered[0].text, /## Context Hygiene Audit/)
 
@@ -540,7 +634,7 @@ test('skill telemetry records privacy-safe hits from both channels and auditSkil
 }))
 
 test('apply wires contextHygiene safely alongside existing plugin capabilities', async () => {
-  async function runApply(config) {
+  async function runApply(config, extraServices = {}) {
     const registeredSkills = []
     const registeredTools = []
     const sections = []
@@ -557,7 +651,9 @@ test('apply wires contextHygiene safely alongside existing plugin capabilities',
         return () => {}
       },
       provide() {},
-      get() { return undefined },
+      get(key) {
+        return extraServices[key]
+      },
       effect(factory) { factory() },
       inject(deps, cb) {
         if (deps.includes('skills')) {
@@ -604,11 +700,46 @@ test('apply wires contextHygiene safely alongside existing plugin capabilities',
   const chSec = defaultRes.sections.find(s => s.name === 'dsh-harness-kit:context-hygiene')
   assert.ok(chSec)
   assert.equal(chSec.order, 210)
-  assert.equal(chSec.text, DEFAULT_CONTEXT_HYGIENE_PROMPT)
+  assert.equal(typeof chSec.text, 'function')
+  assert.equal(chSec.text({}), DEFAULT_CONTEXT_HYGIENE_PROMPT)
+  assert.equal(chSec.text({ agent: { session: { header: { origin: 'user' } } } }), DEFAULT_CONTEXT_HYGIENE_PROMPT)
+  assert.equal(chSec.text({ agent: { session: { header: { origin: 'subagent' } } } }), '')
   assert.equal(defaultRes.sections.some(s => s.name === 'dsh-harness-kit:extra-system-prompt'), true)
   assert.ok(defaultRes.events.has('tools/post-execute'))
   assert.ok(defaultRes.events.has('agent/turn-stopping'))
   assert.ok(defaultRes.events.has('session/event'))
+
+  // Subagent via subagents.namesOf and fail-closed UNAUTHORIZED are gated out of Context Hygiene prompt.
+  const leadAgent = { id: 'lead' }
+  const teammateAgent = { id: 'worker' }
+  const gatedRes = await runApply(
+    { winBash: { enabled: false }, contextHygiene: { mode: 'steer', prompt: '  Custom hygiene prompt.  ' } },
+    {
+      subagents: {
+        namesOf(target) {
+          if (target === teammateAgent) return { self: 'worker', parent: 'lead' }
+          if (target?.id === 'unauthorized') {
+            const err = new Error('unauthorized')
+            err.name = 'SubagentError'
+            err.code = 'UNAUTHORIZED'
+            throw err
+          }
+          return { self: 'lead', parent: undefined }
+        },
+      },
+    },
+  )
+  const gatedSec = gatedRes.sections.find(s => s.name === 'dsh-harness-kit:context-hygiene')
+  assert.equal(gatedSec.text({}), 'Custom hygiene prompt.')
+  assert.equal(gatedSec.text({ agent: leadAgent }), 'Custom hygiene prompt.')
+  assert.equal(gatedSec.text({ agent: teammateAgent }), '')
+  assert.equal(gatedSec.text({ agent: { id: 'unauthorized' } }), '')
+
+  // contextHygiene.prompt: false omits the system prompt section while keeping steer hooks active.
+  const noPromptRes = await runApply({ winBash: { enabled: false }, contextHygiene: { mode: 'steer', prompt: false } })
+  assert.equal(noPromptRes.sections.some(s => s.name === 'dsh-harness-kit:context-hygiene'), false)
+  assert.ok(noPromptRes.events.has('tools/post-execute'))
+  assert.ok(noPromptRes.events.has('agent/turn-stopping'))
 
   const offRes = await runApply({ winBash: { enabled: false }, contextHygiene: { mode: 'off' } })
   assert.equal(offRes.sections.some(s => s.name === 'dsh-harness-kit:context-hygiene'), false)
@@ -618,5 +749,5 @@ test('apply wires contextHygiene safely alongside existing plugin capabilities',
   assert.equal(noExtraRes.sections.some(s => s.name === 'dsh-harness-kit:extra-system-prompt'), false)
   const noExtraChSec = noExtraRes.sections.find(s => s.name === 'dsh-harness-kit:context-hygiene')
   assert.ok(noExtraChSec)
-  assert.equal(noExtraChSec.text, DEFAULT_CONTEXT_HYGIENE_PROMPT)
+  assert.equal(noExtraChSec.text({}), DEFAULT_CONTEXT_HYGIENE_PROMPT)
 })
