@@ -11,7 +11,7 @@
 - `includeHarnessIdentity: false`：隐藏宿主身份开场白。
 - `surfaceContext: false`：停用 `harness-dev-context`，并在宿主 `system-prompt/assemble` 事件中过滤 `harness:source` 与 `app:web-surface`。
 - `patchShellSchemas: true`：当会话存在 `glob`/`grep`/`read`/`edit`/`write` 时，清理 `bash`/`pwsh`/`win_bash` 描述里的 `"ls"` 示例，并按当前 `guard.mode`（`block`/`note`）补充专用工具优先与拦截/提醒提示。
-- `extraSystemPrompt`：在 `order: 200` 注入内置 `## Execution Discipline` 提示段，共 6 条短句（并行工具调用、专用工具优先、检索收敛、即决行动与模糊追问、定向验证与基线熔断、破坏性/对外操作确认）。
+- `extraSystemPrompt`：在 `order: 200` 注入内置 `## Execution Discipline`（6 条短句：并行工具调用、专用工具优先、检索收敛、即决行动与模糊追问、定向验证与基线熔断、破坏性/对外操作确认）与 `## Coding Discipline (when editing code)`（4 条短句：最小改动与仅注 why/隐式约束、边界校验与内部信任、错误不吞、克制抽象）提示段。
 - `alignCommand`：默认注册仅用户 `/align` 触发的运行时 Skill（`modelInvocable: false, userInvocable: true`，0 常驻 `<available_skills>` token，独立于 `contextHygiene`），允许先只读查阅代码/文档但禁止修改或开工，简述目标、底层根因、约束/假设/非目标、验收标准及 1–3 个不确定点后停下等待确认；可设为 `false` 关闭或传字符串覆写。
 - `teamDelegation: false`：默认关闭；设为 `true` 时在宿主 `TEAM_POLICY` 之后（`order: 610`）注册动态 section，按 `agentTeams.isEnabled(agent)` 运行时门控并区分 Lead 与 Teammate（普通非 Team 会话 0 token 开销）；传字符串时仅覆盖 Lead 提示词（Teammate 不追加额外段落）。
 - `contextHygiene`：默认 `mode: 'steer'`、`prompt: true`、`skillTelemetry: true`、`exposeAuditTool: true`、`registerSkill: true`（`mode: 'steer'` 且 `prompt` 非空时在 `order: 210` 动态注入 `## Context Hygiene` 系统提示段——自动跳过子代理/Teammate 以免越界改写 `write_scopes`，引导仅在改动使现有 `AGENTS.md`/项目 Skill 失效时精简同步；改写 `AGENTS.md`/`README.md` 后经 `tools/post-execute` 按会话基线差分注入 `additionalContexts` 即时提醒，以及在 `agent/turn-stopping`（跳过子代理/Teammate）按基线差分单轮最多拉回 1 次；`mode: 'off'` 时不注入该提示段并关闭体检钩子；默认被动记录 Skill 命中台账并注册只读 `context_hygiene_audit` 诊断工具，同时内置仅用户 `/context-hygiene` 显式触发的英文瘦身审计 Skill，后者 `modelInvocable: false` 不占 `<available_skills>` 预算；均可通过配置项按需关闭）。
