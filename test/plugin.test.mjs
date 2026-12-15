@@ -5,6 +5,7 @@ import test from 'node:test'
 import {
   ALIGN_COMMAND_NAME,
   Config,
+  DEDICATED_FILE_TOOL_RULE,
   DEFAULT_ALIGN_COMMAND_PROMPT,
   DEFAULT_CONTEXT_HYGIENE_PROMPT,
   DEFAULT_EXTRA_SYSTEM_PROMPT,
@@ -133,21 +134,25 @@ test('normalizeConfig applies out-of-the-box defaults and supports overrides', (
   assert.match(defaults.extraSystemPrompt, /## Execution Discipline/)
   assert.match(defaults.extraSystemPrompt, /reading, writing, editing, searching, or listing files/)
   assert.match(defaults.extraSystemPrompt, /commands dedicated tools cannot perform/)
+  assert.match(defaults.extraSystemPrompt, /git operations, package\/process management/)
+  assert.match(defaults.extraSystemPrompt, /log redirection like `make > build\.log 2>&1`/)
+  assert.ok(defaults.extraSystemPrompt.includes(DEDICATED_FILE_TOOL_RULE))
   assert.match(defaults.extraSystemPrompt, /when output is truncated with a spill file, read it/)
   assert.match(defaults.extraSystemPrompt, /ambiguous, ask briefly/)
   assert.match(defaults.extraSystemPrompt, /directly affected callers\/checks/)
   assert.match(defaults.extraSystemPrompt, /confirmed to come from pre-existing baseline or environment issues/)
   assert.match(defaults.extraSystemPrompt, /\n- Before destructive or outward-facing actions not explicitly authorized/)
   assert.match(defaults.extraSystemPrompt, /\n\n## Coding Discipline \(when editing code\)\n/)
-  assert.match(defaults.extraSystemPrompt, /Minimal diffs:.*never hand-edit generated files.*non-obvious invariants or why/)
+  assert.match(defaults.extraSystemPrompt, /Minimal diffs:.*never hand-edit generated files.*non-obvious invariants or the reasons behind non-obvious choices/)
   assert.match(defaults.extraSystemPrompt, /Validate at boundaries, trust internals:.*skip speculative null checks, fallbacks, retries, or legacy shims/)
   assert.match(defaults.extraSystemPrompt, /Never swallow errors:.*otherwise let errors propagate/)
   assert.match(defaults.extraSystemPrompt, /Restrained abstraction:.*opportunistic edits to unrelated defensive code/)
   assert.doesNotMatch(defaults.extraSystemPrompt, /AGENTS\.md/)
   assert.doesNotMatch(defaults.extraSystemPrompt, /Code minimalism|ask_user_question|NEVER/)
   assert.match(DEFAULT_CONTEXT_HYGIENE_PROMPT, /## Context Hygiene/)
-  assert.match(DEFAULT_CONTEXT_HYGIENE_PROMPT, /invalidate entries already documented in existing `AGENTS\.md` or project skills/)
-  assert.match(DEFAULT_CONTEXT_HYGIENE_PROMPT, /never create new docs or edit them for routine local fixes/)
+  assert.match(DEFAULT_CONTEXT_HYGIENE_PROMPT, /invalidate entries already documented in existing docs \(`AGENTS\.md`, `README\.md`, or the configured `contextHygiene\.docFiles`\) or project skills/)
+  assert.match(DEFAULT_CONTEXT_HYGIENE_PROMPT, /do not create new docs or edit unrelated docs/)
+  assert.doesNotMatch(DEFAULT_CONTEXT_HYGIENE_PROMPT, /never create new docs/)
   assert.equal(defaults.teamDelegation, '')
   assert.equal(defaults.teamTeammatePrompt, '')
   assert.equal(defaults.winBash.enabled, true)
@@ -221,6 +226,7 @@ test('patchShellToolSchemas strips ls example and aligns guard mode wording with
     { name: 'glob' },
     { name: 'grep' },
     { name: 'read' },
+    { name: 'apply_patch' },
     {
       name: 'bash',
       description: 'Run bash.',
@@ -243,9 +249,9 @@ test('patchShellToolSchemas strips ls example and aligns guard mode wording with
   )
   const blockedBash = blocked.find(t => t.name === 'bash')
   assert.match(blockedBash.description, /NEVER use this tool for file search/)
-  assert.match(blockedBash.description, /use glob, grep, read instead/)
+  assert.match(blockedBash.description, /use glob, grep, read, apply_patch instead/)
   assert.match(blockedBash.description, /git operations/)
-  assert.match(blockedBash.description, /blocked before execution\./)
+  assert.match(blockedBash.description, /blocked before execution unless allowed by guard\.allowPatterns\./)
   assert.doesNotMatch(blockedBash.description, /compound ;\/&&|Get-Content|git state\/history/)
   assert.equal(blockedBash.parameters.properties.description.description, '"npm test" → "Run tests"')
   assert.equal(
@@ -650,6 +656,7 @@ test('assemble hook refreshes guard mode across HMR re-apply', async () => {
   await onFakeWindows(() => apply(mock.ctx, { guard: { mode: 'block' }, winBash: { bashPath: BASH } }), true)
   const first = await mock.systemPromptService.assemble({})
   assert.match(first.tools.find(tool => tool.name === 'bash').description, /blocked before execution/)
+  assert.match(first.tools.find(tool => tool.name === 'bash').description, /blocked before execution unless allowed by guard\.allowPatterns/)
 
   await onFakeWindows(() => apply(mock.ctx, { guard: { mode: 'note' }, winBash: { bashPath: BASH } }), true)
   const second = await mock.systemPromptService.assemble({})
@@ -882,8 +889,10 @@ test('win_bash description and guidance follow the configured guard mode', () =>
     normalizeConfig({ winBash: { guard: { mode } } }).winBash,
   )
   assert.match(makeTool('block').description, /blocked before execution/)
+  assert.match(makeTool('block').description, /blocked before execution unless allowed by guard\.allowPatterns/)
   assert.match(makeTool('block').description, /including inline scripts doing file I\/O/)
   assert.match(makeTool('block').description, /git commit -F - <<EOF/)
+  assert.match(makeTool('block').description, /use .*apply_patch.* instead/)
   assert.match(makeTool('note').description, /reported with a reminder/)
   assert.doesNotMatch(makeTool('off').description, /blocked before execution|reported with a reminder/)
 })
