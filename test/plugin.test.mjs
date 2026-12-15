@@ -794,6 +794,8 @@ test('guard downgrades grey areas and mixed commands to soft notes', () => {
     ['node -e "console.log(fs.readFileSync(\'a.js\',\'utf8\'))"', '"node -e"'],
     ['python3 -c "print(open(\'a.txt\').read())"', '"python -c"'],
     ['npm run build && ls dist', '"ls"'],
+    ['ls dist && npm run build', '"ls"'],
+    ['ls -la && npm test', '"ls"'],
   ]
   for (const [command, expectedCmd] of noted) {
     const res = evaluateCommandGuard(command, { mode: 'block', toolName: 'win_bash' })

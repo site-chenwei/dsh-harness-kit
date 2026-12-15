@@ -14,6 +14,7 @@ import {
   applyContextGuard,
   auditSkills,
   checkContextHealth,
+  checkContextHealthAsync,
   diffContextHealth,
   normalizeConfig,
   readSkillStats,
@@ -319,6 +320,39 @@ test('checkContextHealth checkGitStatus prunes non-structural edits and runs on 
   assert.equal(scanned.errors[0].code, 'dead-path')
 }))
 
+test('checkContextHealth counts text lines without a trailing newline and only budgets root AGENTS.md', () => withTempDir((dir) => {
+  writeFiles(dir, {
+    'AGENTS.md': 'Line 1\nLine 2\n',
+    'docs/AGENTS.md': 'Nested docs may exceed\n'.repeat(20),
+    'README.md': 'one line\n',
+  })
+  const res = checkContextHealth(dir, { maxLines: 2, docFiles: ['AGENTS.md', 'docs/AGENTS.md', 'README.md'] })
+  assert.equal(res.metrics['AGENTS.md'].lines, 2)
+  assert.equal(res.metrics['README.md'].lines, 1)
+  assert.equal(res.errors.some(error => error.file === 'docs/AGENTS.md' && error.code === 'line-limit'), false)
+}))
+
+test('checkContextHealthAsync matches the synchronous git-status preflight', () => withTempDirAsync(async (dir) => {
+  writeFiles(dir, {
+    'AGENTS.md': '# Map\n\nSee `src/missing.js`.\n',
+    'src/app.js': 'export const x = 1\n',
+  })
+  execFileSync('git', ['init'], { cwd: dir, stdio: 'ignore' })
+  execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: dir, stdio: 'ignore' })
+  execFileSync('git', ['config', 'user.name', 'Test'], { cwd: dir, stdio: 'ignore' })
+  execFileSync('git', ['add', '.'], { cwd: dir, stdio: 'ignore' })
+  execFileSync('git', ['commit', '-m', 'init'], { cwd: dir, stdio: 'ignore' })
+
+  writeFiles(dir, { 'src/app.js': 'export const x = 2\n' })
+  const skipped = await checkContextHealthAsync(dir, { checkGitStatus: true })
+  assert.equal(skipped.skippedReason, 'no-structural-changes')
+
+  writeFiles(dir, { 'src/added.js': 'export const y = 3\n' })
+  const scanned = await checkContextHealthAsync(dir, { checkGitStatus: true })
+  assert.equal(scanned.skippedReason, undefined)
+  assert.equal(scanned.errors[0].code, 'dead-path')
+}))
+
 test('diffContextHealth suppresses pre-existing legacy debt while catching new regressions', () => {
   const baseline = {
     ok: false,
@@ -454,6 +488,22 @@ test('applyContextGuard injects additionalContexts on doc edits without mutating
   assert.match(regressedText, /mention \/context-hygiene to the user/)
 }))
 
+test('applyContextGuard post-execute skips subagent additionalContexts', () => withTempDirAsync(async (dir) => {
+  writeFiles(dir, { 'AGENTS.md': '# Map\n\nSee `src/missing.js`.\n' })
+  const child = { session: { header: { cwd: dir } } }
+  const harness = createGuardHarness({
+    cwd: dir,
+    subagents: { namesOf: target => (target === child ? { self: 'worker', parent: 'lead' } : { self: 'lead', parent: undefined }) },
+  })
+  applyContextGuard(harness.ctx, normalizeConfig({ contextHygiene: { mode: 'steer' } }).contextHygiene)
+  const result = await harness.runPostExecute(
+    { name: 'edit', agent: child, arguments: { file_path: 'AGENTS.md' } },
+    { isError: false },
+    { kind: 'accept' },
+  )
+  assert.equal(result.additionalContexts, undefined)
+}))
+
 test('applyContextGuard steer mode uses baseline diff and steers at most once per turn', () => withTempDirAsync(async (dir) => {
   writeFiles(dir, {
     'AGENTS.md': '# Map\n\nLegacy dead `src/legacy.js`.\n',
@@ -494,7 +544,16 @@ test('applyContextGuard steer mode uses baseline diff and steers at most once pe
   await harness.emitTurnStopping({ agent, turn: 2, signal: new AbortController().signal })
   assert.equal(steered.length, 1)
 
-  // Turn 2 with its own mutating tool can steer once if unresolved or a new issue appears.
+  // Turn 2 with its own mutating tool: the turn-1 steer refreshed the baseline,
+  // so the same unresolved issue must NOT steer again.
+  harness.emitToolsResult({ name: 'edit', agent }, { isError: false })
+  await harness.emitTurnStopping({ agent, turn: 2, signal: new AbortController().signal })
+  assert.equal(steered.length, 1)
+
+  // A genuinely new issue after the baseline refresh still steers.
+  writeFiles(dir, {
+    'AGENTS.md': '# Map\n\nLegacy dead `src/legacy.js` and new dead `src/newly-missing.js` and `src/second-missing.js`.\n',
+  })
   harness.emitToolsResult({ name: 'edit', agent }, { isError: false })
   await harness.emitTurnStopping({ agent, turn: 2, signal: new AbortController().signal })
   assert.equal(steered.length, 2)
@@ -621,6 +680,8 @@ test('skill telemetry records privacy-safe hits from both channels and auditSkil
   const stats = readSkillStats(statsPath)
   assert.equal(stats.skills['used-skill'].hitCount, 2)
   assert.equal(stats.skills['used-skill'].repoHashes.length, 1)
+  assert.deepEqual(stats.skills['used-skill'].sources, { 'skill-tool': 1, 'skill-invocation': 1 })
+  assert.equal(typeof stats.skills['used-skill'].firstUsedAt, 'string')
 
   const auditTool = harness.registeredTools.find(t => t.name === 'context_hygiene_audit')
   assert.ok(auditTool)
